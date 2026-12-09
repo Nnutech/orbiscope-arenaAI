@@ -1,5 +1,3 @@
-import styles from '@/styles/design-tokens.css';
-
 export function MainLayout({ children, title }) {
   return (
     <div className="flex h-screen bg-[var(--main-bg)] text-[var(--primary-text)]">
@@ -16,3 +14,5 @@ export function MainLayout({ children, title }) {
 
 import { Sidebar } from '@/components/layouts/Sidebar';
 import { TopNav } from '@/components/layouts/TopNav';
+
+// Remove the CSS import, it's already in _app.js

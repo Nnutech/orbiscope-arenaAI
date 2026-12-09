@@ -1,17 +1,17 @@
 import { useState, useEffect } from 'react';
+import axios from 'axios';
 
 export function useOpportunities() {
   const [opportunities, setOpportunities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [scraperActivity, setScraperActivity] = useState([]);
 
   useEffect(() => {
     const fetchOpportunities = async () => {
       try {
-        const response = await fetch('/api/opportunities');
-        if (!response.ok) throw new Error('Failed to fetch');
-        const data = await response.json();
-        setOpportunities(data);
+        const response = await axios.get('/api/opportunities');
+        setOpportunities(response.data);
       } catch (err) {
         console.error('Error fetching opportunities:', err);
         setError(err.message);
@@ -26,8 +26,14 @@ export function useOpportunities() {
     const eventSource = new EventSource('/api/sse/activity');
     eventSource.onmessage = (event) => {
       const logs = JSON.parse(event.data);
-      console.log('Live Activity:', logs);
-      // In a real app, we would trigger a re-fetch or update state based on logs
+      setScraperActivity(logs);
+      // Trigger re-fetch on significant activity
+      if (logs.length > 0 && logs[0].status === 'Success') {
+        fetchOpportunities();
+      }
+    };
+    eventSource.onerror = (err) => {
+      console.error('SSE Error:', err);
     };
 
     return () => {
@@ -35,5 +41,5 @@ export function useOpportunities() {
     };
   }, []);
 
-  return { opportunities, loading, error };
+  return { opportunities, loading, error, scraperActivity };
 }

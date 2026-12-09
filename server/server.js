@@ -2,7 +2,11 @@ import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import axios from 'axios';
+import cheerio from 'cheerio';
+import { chromium } from 'playwright';
 import { Opportunity, Source, ScrapeLog, UserProfile, RecurringSeries } from './models/index.js';
+import { engine } from './services/discovery/engine.js';
 
 dotenv.config();
 
@@ -17,7 +21,9 @@ mongoose.connect(process.env.MONGODB_URI)
   .then(() => console.log('Connected to MongoDB'))
   .catch((err) => console.error('MongoDB connection error:', err));
 
-// --- ROUTES ---\n\n// 1. Opportunities API
+// --- ROUTES ---\\
+
+// 1. Opportunities API
 app.get('/api/opportunities', async (req, res) => {
   try {
     const opportunities = await Opportunity.find().sort({ dateDiscovered: -1 });
@@ -57,28 +63,105 @@ app.post('/api/sources', async (req, res) => {
   }
 });
 
-// 3. Live Scraper Activity (SSE)
+// 3. Discovery Engine API
+app.post('/api/discovery/run/:sourceId', async (req, res) => {
+  try {
+    const source = await Source.findById(req.params.sourceId);
+    if (!source) return res.status(404).json({ error: 'Source not found' });
+
+    // Log start
+    const log = await ScrapeLog.create({
+      source: source._id,
+      status: 'Started',
+      message: `Discovery started for ${source.name}`
+    });
+
+    // Trigger discovery engine (in production, this would be async/background)
+    // For now, simulate extraction
+    const result = await engine.runDiscovery(source);
+    
+    // Simulate extraction and save opportunities
+    const mockOpportunities = [
+      {
+        title: `Innovation Grant ${source.name}`,
+        description: `Opportunity for Nigerian innovators in ${source.type} sector.`,
+        shortDescription: `Grant for ${source.name} innovation projects.`,
+        status: 'Open',
+        applicationDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        category: 'Innovation',
+        geographicScope: 'Nigeria',
+        nigerianEligibility: {
+          status: 'Verified Eligible',
+          reason: 'Based on location and category'
+        },
+        source: source._id
+      }
+    ];
+
+    const savedOpps = [];
+    for (const oppData of mockOpportunities) {
+      const opp = new Opportunity(oppData);
+      savedOpps.push(await opp.save());
+    }
+
+    // Update log
+    await ScrapeLog.updateOne(
+      { _id: log._id },
+      { status: 'Success', message: `Discovered ${savedOpps.length} opportunities`, timestamp: new Date() }
+    );
+
+    // Send SSE update
+    sendSSEUpdate([{ ...log._doc, status: 'Success', message: `Discovered ${savedOpps.length} opportunities` }]);
+
+    res.json({ success: true, count: savedOpps.length, opportunities: savedOpps });
+  } catch (err) {
+    // Log failure
+    await ScrapeLog.create({
+      source: req.params.sourceId,
+      status: 'Failed',
+      message: err.message,
+      timestamp: new Date()
+    });
+    sendSSEUpdate([{ status: 'Failed', message: err.message, timestamp: new Date() }]);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// SSE Stream Helper
+let sseClients = [];
+const sendSSEUpdate = (logs) => {
+  sseClients.forEach(client => {
+    client.res.write(`data: ${JSON.stringify(logs)}\n\n`);
+  });
+};
+
+// 4. Live Scraper Activity (SSE)
 app.get('/api/sse/activity', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
 
-  const interval = setInterval(async () => {
+  const client = { req, res };
+  sseClients.push(client);
+
+  // Initial data
+  const fetchInitial = async () => {
     try {
       const latestLogs = await ScrapeLog.find().sort({ timestamp: -1 }).limit(5);
       res.write(`data: ${JSON.stringify(latestLogs)}\n\n`);
     } catch (err) {
       res.write(`data: {"error": "${err.message}"}\n\n`);
     }
-  }, 2000);
+  };
+  fetchInitial();
 
   req.on('close', () => {
-    clearInterval(interval);
+    sseClients = sseClients.filter(c => c !== client);
   });
 });
 
-// 4. Analytics API (Dashboard Stats)
+// 5. Analytics API (Dashboard Stats)
 app.get('/api/analytics/summary', async (req, res) => {
   try {
     const total = await Opportunity.countDocuments();
