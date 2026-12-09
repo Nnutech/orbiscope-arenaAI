@@ -1,0 +1,87 @@
+/* Design Tokens & Central CSS System */
+:root {
+  --primary-green: #247A58;
+  --secondary-green: #185C43;
+  --pale-green: #E9F4ED;
+  --soft-green: #F4F9F5;
+  --very-pale-green: #F8FAF8;
+  --white: #FFFFFF;
+  --primary-text: #1F2933;
+  --secondary-text: #718078;
+  --borders: #E5EBE6;
+  --accent-yellow: #D99A37;
+  --accent-red: #D9534F;
+
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
+
+  --h1: 2rem;
+  --h2: 1.5rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+
+  --card-shadow: 0 1px 3px rgba(0,0,0,0.1);
+  --card-bg: var(--white);
+}
+
+/* Global Reset & Base */
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  background-color: var(--very-pale-green);
+  color: var(--primary-text);
+}
+
+/* Component Classes */
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--borders);
+  border-radius: var(--radius-md);
+  padding: 1.5rem;
+  box-shadow: var(--card-shadow);
+}
+
+.h1 { font-size: var(--h1); color: var(--primary-green); margin: 0; }
+.h2 { font-size: var(--h2); color: var(--primary-green); margin: 0; }
+.text-sm { font-size: var(--text-sm); color: var(--secondary-text); }
+.text-md { font-size: var(--text-md); color: var(--primary-text); }
+
+.skeleton {
+  animation: skeleton-pulse 1.5s infinite alternate;
+  background-color: var(--pale-green);
+}
+
+@keyframes skeleton-pulse {
+  0% { opacity: 0.6; }
+  100% { opacity: 1; }
+}
+
+/* Layout Classes */
+.sidebar-expanded {
+  width: 16rem;
+  transition: width 0.3s ease;
+}
+
+.sidebar-collapsed {
+  width: 4rem;
+  transition: width 0.3s ease;
+}
+
+/* Utility */
+.flex { display: flex; }
+.flex-col { flex-direction: column; }
+.flex-1 { flex: 1; }
+.overflow-hidden { overflow: hidden; }
+.overflow-y-auto { overflow-y: auto; }
+.w-64 { width: 16rem; }
+.p-8 { padding: 2rem; }
+.mt-8 { margin-top: 2rem; }
+.mt-12 { margin-top: 3rem; }
+.gap-6 { gap: 1.5rem; }
+.grid { display: grid; }
+.grid-cols-1 { grid-template-columns: 1fr; }
+.md\:grid-cols-3 { @media (min-width: 768px) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.md\:grid-cols-4 { @media (min-width: 768px) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.hover\:shadow-md:hover { box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+.transition-shadow { transition: box-shadow 0.2s ease; }
