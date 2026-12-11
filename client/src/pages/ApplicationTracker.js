@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 // Removed CSS import, using global tokens from _app.js
-import { Layout } from '@/components/layouts/MainLayout';
+import Layout from "@/components/layouts/MainLayout";
 import { ListChecks, Calendar, Clock, CheckCircle, AlertTriangle, Download } from 'lucide-react';
 
 export default function ApplicationTracker() {

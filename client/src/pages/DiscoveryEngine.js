@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 // Removed CSS import, using global tokens from _app.js
-import { Layout } from '@/components/layouts/MainLayout';
+import Layout from "@/components/layouts/MainLayout";
 import { Search, Play, Pause, RefreshCw, Download, Eye } from 'lucide-react';
 
 export default function DiscoveryEngine() {

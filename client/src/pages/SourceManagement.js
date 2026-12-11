@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 // Removed CSS import, using global tokens from _app.js
-import { Layout } from '@/components/layouts/MainLayout';
-import { Search, ExternalLink } from 'lucide-react';
+import Layout from "@/components/layouts/MainLayout";
+import { Search, ExternalLink, PlusCircle } from 'lucide-react';
 import Link from 'next/link';
 
 export default function SourceManagement() {

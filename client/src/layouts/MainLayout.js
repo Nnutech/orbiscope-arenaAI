@@ -1,4 +1,4 @@
-export function MainLayout({ children, title }) {
+export default function MainLayout({ children, title }) {
   return (
     <div className="flex h-screen bg-[var(--main-bg)] text-[var(--primary-text)]">
       <Sidebar />
@@ -12,7 +12,6 @@ export function MainLayout({ children, title }) {
   );
 }
 
-import { Sidebar } from '@/components/layouts/Sidebar';
-import { TopNav } from '@/components/layouts/TopNav';
+export const Layout = MainLayout;
 
 // Remove the CSS import, it's already in _app.js

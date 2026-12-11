@@ -1,7 +1,7 @@
 import Link from 'next/link';
 // Removed CSS import, using global tokens from _app.js
 
-export function OpportunityCard({ opportunity }) {
+export default function OpportunityCard({ opportunity }) {
   const deadline = opportunity.applicationDeadline ? new Date(opportunity.applicationDeadline).toLocaleDateString() : 'TBD';
   const statusColor = opportunity.status === 'Open' ? '#247A58' : '#718078';
 

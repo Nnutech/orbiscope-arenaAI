@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 // Removed CSS import, using global tokens from _app.js
-import { Layout } from '@/components/layouts/MainLayout';
-import { OpportunityCard } from '@/components/OpportunityCard';
-import { useOpportunities } from '@/components/hooks/useOpportunities';
+import OpportunityCard from "@/components/OpportunityCard";
+import useOpportunities from "@/components/hooks/useOpportunities";
+import Layout from "@/components/layouts/MainLayout";
 import { Globe, Search, ListChecks, BarChart3, Settings, PlusCircle } from 'lucide-react';
-
 export default function OverviewDashboard() {
   const { opportunities, loading, error, scraperActivity } = useOpportunities();
 

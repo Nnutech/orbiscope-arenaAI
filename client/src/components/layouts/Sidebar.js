@@ -2,7 +2,7 @@ import { LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 // Removed CSS import, using global tokens from _app.js
 
-export function Sidebar() {
+export default function Sidebar() {
   const navItems = [
     { label: 'Overview', icon: 'LayoutDashboard', path: '/' },
     { label: 'Sources', icon: 'Globe', path: '/sources' },

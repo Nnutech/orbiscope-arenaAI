@@ -1,1 +1,1 @@
-export { MainLayout as Layout } from '@/layouts/MainLayout';
+../../layouts/MainLayout.js

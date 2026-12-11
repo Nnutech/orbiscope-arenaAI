@@ -2,7 +2,7 @@ import { Search, Bell, User, Settings } from 'lucide-react';
 import Link from 'next/link';
 // Removed CSS import, using global tokens from _app.js
 
-export function TopNav({ title = 'Opportunity Radar' }) {
+export default function TopNav({ title = 'Opportunity Radar' }) {
   return (
     <header className="h-16 bg-[var(--white)] border-b border-[var(--borders)] flex items-center justify-between px-6">
       <h2 style={{ fontSize: '1.125rem', margin: 0, color: 'var(--primary-green)' }}>{title}</h2>
