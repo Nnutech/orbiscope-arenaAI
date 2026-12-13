@@ -132,6 +132,55 @@ const mapWithConcurrency = async (items, concurrency, mapper) => {
   return output;
 };
 
+// No-provider bulk crawl across the user's active, explicitly configured sources.
+app.post('/api/discovery/run-all', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; bulk source scan cannot run.' });
+  try {
+    const sources = await Source.find({ isActive: true }).sort({ name: 1 }).limit(12);
+    if (!sources.length) return res.status(400).json({ error: 'Add and activate at least one source before running a bulk source scan.' });
+
+    const totals = { sourcesScanned: 0, opportunitiesSaved: 0, duplicatesSkipped: 0, failedSources: 0 };
+    const perSource = await mapWithConcurrency(sources, 3, async source => {
+      totals.sourcesScanned += 1;
+      const startedAt = new Date();
+      const log = await ScrapeLog.create({ source: source._id, status: 'Started', message: `Bulk scan started for ${source.name}` });
+      sendSSEUpdate([{ status: 'Crawling', activityType: 'crawl', message: `Bulk scan: inspecting source ${source.name} (${source.url})`, timestamp: startedAt.toISOString() }]);
+      const result = await discoveryEngine.runDiscovery(source);
+      if (!result.success) {
+        totals.failedSources += 1;
+        await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: result.error, timestamp: new Date() });
+        sendSSEUpdate([{ status: 'Failed', activityType: 'crawl', message: `Bulk scan failed for ${source.name}: ${result.error}`, timestamp: new Date().toISOString() }]);
+        return { sourceId: source._id, sourceName: source.name, status: 'Failed', error: result.error, saved: 0, duplicates: 0, opportunities: [] };
+      }
+
+      const saved = [];
+      let duplicates = 0;
+      for (const extracted of result.data) {
+        if (!extracted.title || !extracted.description || !extracted.sourceUrl || !extracted.evidence?.title || !extracted.evidence?.description) continue;
+        const duplicate = await Opportunity.exists({ title: extracted.title, sourceUrl: extracted.sourceUrl });
+        if (duplicate) {
+          duplicates += 1;
+          continue;
+        }
+        saved.push(await new Opportunity({ ...extracted, source: source._id }).save());
+      }
+      totals.opportunitiesSaved += saved.length;
+      totals.duplicatesSkipped += duplicates;
+      await Source.updateOne({ _id: source._id }, { lastScraped: new Date() });
+      const message = `Bulk scan completed for ${source.name}: saved ${saved.length}, skipped ${duplicates} duplicates`;
+      await ScrapeLog.updateOne({ _id: log._id }, { status: 'Success', message, timestamp: new Date() });
+      sendSSEUpdate([{ status: 'Success', activityType: 'extract', message, timestamp: new Date().toISOString() }]);
+      return { sourceId: source._id, sourceName: source.name, status: 'Success', saved: saved.length, duplicates, opportunities: saved };
+    });
+
+    const opportunities = perSource.flatMap(item => item.opportunities);
+    res.json({ success: true, totals, perSource, opportunities });
+  } catch (err) {
+    sendSSEUpdate([{ status: 'Failed', activityType: 'error', message: `Bulk source scan failed: ${err.message}`, timestamp: new Date().toISOString() }]);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Bulk internet search: generate multiple provider queries, crawl the returned
 // public pages, and persist only records with extracted source evidence.
 app.post('/api/discovery/search', async (req, res) => {

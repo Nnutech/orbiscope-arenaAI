@@ -28,6 +28,9 @@ export default function DiscoveryEngine() {
   const [bulkStats, setBulkStats] = useState(null);
   const [bulkWarnings, setBulkWarnings] = useState([]);
   const [bulkResults, setBulkResults] = useState([]);
+  const [sourceScanLoading, setSourceScanLoading] = useState(false);
+  const [sourceScanError, setSourceScanError] = useState(null);
+  const [sourceScanData, setSourceScanData] = useState(null);
   const intervalRef = useRef(null);
 
   const fetchSources = async () => {
@@ -94,6 +97,26 @@ export default function DiscoveryEngine() {
       setDiscoveryStatus('Failed');
     } finally {
       setBulkLoading(false);
+    }
+  };
+
+  const handleScanActiveSources = async () => {
+    setSourceScanLoading(true);
+    setSourceScanError(null);
+    setSourceScanData(null);
+    try {
+      const response = await fetch('/api/discovery/run-all', { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Bulk source scan failed');
+      setSourceScanData(data);
+      setResults(data.opportunities || []);
+      setDiscoveryStatus('Completed');
+      setProgress(100);
+    } catch (err) {
+      setSourceScanError(err.message);
+      setDiscoveryStatus('Failed');
+    } finally {
+      setSourceScanLoading(false);
     }
   };
 
@@ -209,11 +232,46 @@ export default function DiscoveryEngine() {
           {error && <div className="error-state" style={{ marginTop: '1rem' }}>{error}</div>}
         </div>
 
+        <section className="card bulk-search-card no-cost-scan-card">
+          <div className="bulk-search-heading">
+            <div>
+              <h2 className="h2">Bulk Scan Saved Sources</h2>
+              <p className="text-sm">No search-provider subscription required. Crawls up to 12 active websites or feeds you have added under Sources; it does not search for new domains.</p>
+            </div>
+            <Play size={22} color="var(--primary-green)" />
+          </div>
+          <button type="button" className="btn" onClick={handleScanActiveSources} disabled={sourceScanLoading || loading || sources.every(source => source.isActive === false)}>
+            <Play size={16} /> {sourceScanLoading ? 'Scanning active sources…' : `Scan ${Math.min(sources.filter(source => source.isActive !== false).length, 12)} active sources`}
+          </button>
+          {sources.length === 0 && !loading && <p className="text-sm" style={{ marginTop: '0.75rem' }}>Add sources first, then return here to scan them together.</p>}
+          {sourceScanError && <div className="error-state" style={{ marginTop: '1rem' }} role="alert">{sourceScanError}</div>}
+          {sourceScanData && (
+            <>
+              <div className="bulk-search-stats" aria-live="polite">
+                <span><strong>{sourceScanData.totals.sourcesScanned}</strong> sources scanned</span>
+                <span><strong>{sourceScanData.totals.opportunitiesSaved}</strong> opportunities saved</span>
+                <span><strong>{sourceScanData.totals.duplicatesSkipped}</strong> duplicates skipped</span>
+                <span><strong>{sourceScanData.totals.failedSources}</strong> source failures</span>
+              </div>
+              <div className="source-scan-results">
+                {sourceScanData.perSource.map(item => (
+                  <div className="source-scan-row" key={item.sourceId}>
+                    <strong>{item.sourceName}</strong>
+                    <span className={`badge${item.status === 'Success' ? '' : ' danger'}`}>{item.status}</span>
+                    <span>{item.saved} saved · {item.duplicates} duplicates</span>
+                    {item.error && <span className="text-sm">{item.error}</span>}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
         <section className="card bulk-search-card">
           <div className="bulk-search-heading">
             <div>
-              <h2 className="h2">Bulk Internet Search</h2>
-              <p className="text-sm">Generate multiple queries, search the web, inspect public pages and save only evidence-backed opportunities.</p>
+              <h2 className="h2">Keyword Web Search (Optional Provider)</h2>
+              <p className="text-sm">Searches the wider web using Brave. It requires a Brave Search API key and may require a paid plan. Use the no-provider source scan above if you don’t want a search subscription.</p>
             </div>
             <Search size={22} color="var(--primary-green)" />
           </div>
@@ -263,7 +321,7 @@ export default function DiscoveryEngine() {
               </div>
             </div>
             <div className="bulk-search-submit">
-              <p className="text-sm">Requires <code>BRAVE_SEARCH_API_KEY</code> on the API service. Searches are limited to the query and page caps above.</p>
+              <p className="text-sm">Optional: requires <code>BRAVE_SEARCH_API_KEY</code> on the API service. Searches are limited to the query and page caps above.</p>
               <button className="btn" type="submit" disabled={bulkLoading}>
                 <Search size={16} /> {bulkLoading ? 'Searching and inspecting…' : 'Start Bulk Search'}
               </button>

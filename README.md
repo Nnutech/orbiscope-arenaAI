@@ -18,14 +18,13 @@ Intelligent Opportunity Discovery & Analysis Platform for Students/Innovators in
 - UI/Icons: Lucide, Recharts
 - Scraping: Axios/Cheerio/Playwright
 
-## Bulk Search Setup and Use
-1. Create a Brave Search API key and set `BRAVE_SEARCH_API_KEY` in the **server** environment. Never put it in client-side code.
-2. Ensure `MONGODB_URI` is configured and the API reports `dbConnected: true` at `/api/health`.
-3. Open **Discovery → Bulk Internet Search**. Enter comma- or line-separated keywords and geographic scopes. Optionally set categories, date bounds, allowed/excluded domains, query count and result limits.
-4. Start the search. The API generates multiple queries, searches with Brave, inspects up to 12 public result pages and saves only pages with extracted opportunity evidence. The progress appears in Discovery Logs over SSE.
-5. If the search key is missing, the API returns a configuration error; it does not fabricate search results.
+## Bulk Discovery
+The Discovery page offers two modes:
 
-Bulk search currently requires a Brave API key and a connected MongoDB. PDF extraction is not configured. Search-provider costs and request limits depend on the Brave API plan.
+- **Bulk Scan Saved Sources (no search-provider subscription):** add and activate public website or RSS sources first, then scan up to 12 at once. This finds opportunities on those configured sources; it does not search for unknown domains. MongoDB must be connected to save results.
+- **Keyword Web Search (optional provider):** generates multiple queries from keywords, geography, categories, dates and domain filters, then inspects up to 12 public result pages. This mode uses Brave Search and requires `BRAVE_SEARCH_API_KEY` on the server; review Brave's current plan and costs before enabling it.
+
+Both modes save only evidence-backed records and report crawl errors instead of fabricating results. The search provider key is never used or exposed by the frontend. PDF extraction is not configured.
 
 ## Installation & Development
 1. Install dependencies:
