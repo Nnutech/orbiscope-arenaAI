@@ -5,8 +5,10 @@ import { normalizeSearchUrl } from './queryGenerator.js';
 const TAVILY_SEARCH_URL = 'https://api.tavily.com/search';
 const DUCKDUCKGO_HTML_URL = 'https://html.duckduckgo.com/html/';
 const BING_SEARCH_RSS_URL = 'https://www.bing.com/search';
+const BING_NEWS_RSS_URL = 'https://www.bing.com/news/search';
 const HN_ALGOLIA_URL = 'https://hn.algolia.com/api/v1/search_by_date';
 const GITHUB_REPOS_URL = 'https://api.github.com/search/repositories';
+const DEVPOST_HACKATHONS_URL = 'https://devpost.com/api/hackathons';
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -21,6 +23,8 @@ export function getTavilySearchHeaders() {
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const stripDateOperators = q => q.replace(/\b(?:after|before):\d{4}-\d{2}-\d{2}\b/gi, '').replace(/\s+/g, ' ').trim();
 
 const unwrapRedirectUrl = rawUrl => {
   if (!rawUrl) return '';
@@ -37,7 +41,7 @@ const unwrapRedirectUrl = rawUrl => {
 };
 
 export class SearchProvider {
-  constructor(name, { minIntervalMs = 800, cooldownMs = 15 * 60 * 1000 } = {}) {
+  constructor(name, { minIntervalMs = 500, cooldownMs = 15 * 60 * 1000 } = {}) {
     this.name = name;
     this.minIntervalMs = minIntervalMs;
     this.cooldownMs = cooldownMs;
@@ -92,7 +96,7 @@ export class SearXNGProvider extends SearchProvider {
     try {
       const response = await axios.get(`${this.baseUrl}/search`, {
         params: { q: query, format: 'json', language: options.language || 'en', time_range: 'year' },
-        timeout: 15000
+        timeout: 8000
       });
       this.recordSuccess();
       return (response.data?.results || []).slice(0, count).map(r => ({
@@ -111,9 +115,94 @@ export class SearXNGProvider extends SearchProvider {
   }
 }
 
+export class BingRssProvider extends SearchProvider {
+  constructor() {
+    super('bing-rss', { minIntervalMs: 350, cooldownMs: 10 * 60 * 1000 });
+  }
+
+  async search(query, options = {}) {
+    await this.waitRateLimit();
+    const count = Math.max(5, Math.min(25, options.count || 15));
+    try {
+      const response = await axios.get(BING_SEARCH_RSS_URL, {
+        params: { q: stripDateOperators(query), format: 'rss', count },
+        timeout: 8000,
+        headers: { 'User-Agent': BROWSER_UA, 'Accept': 'application/rss+xml,application/xml,text/xml' }
+      });
+      const xml = String(response.data || '');
+      if (!xml.includes('<item')) {
+        this.recordSuccess();
+        return [];
+      }
+      const $ = cheerio.load(xml, { xmlMode: true });
+      const results = [];
+      $('item').each((_, el) => {
+        const title = $(el).find('title').first().text().trim();
+        const url = $(el).find('link').first().text().trim();
+        const description = $(el).find('description').first().text().trim();
+        const publishedAt = $(el).find('pubDate').first().text().trim() || null;
+        if (url.startsWith('http') && title) {
+          results.push({ title, url, description, publishedAt, score: null, provider: this.name });
+        }
+      });
+      this.recordSuccess();
+      return results.slice(0, count);
+    } catch (err) {
+      this.recordFailure(err, !err.response || err.response?.status === 429 || err.response?.status === 403);
+      throw err;
+    }
+  }
+}
+
+export class BingNewsRssProvider extends SearchProvider {
+  constructor() {
+    super('bing-news-rss', { minIntervalMs: 350, cooldownMs: 10 * 60 * 1000 });
+  }
+
+  async search(query, options = {}) {
+    await this.waitRateLimit();
+    const count = Math.max(5, Math.min(20, options.count || 12));
+    try {
+      const response = await axios.get(BING_NEWS_RSS_URL, {
+        params: { q: stripDateOperators(query), format: 'rss', count },
+        timeout: 8000,
+        headers: { 'User-Agent': BROWSER_UA, 'Accept': 'application/rss+xml,application/xml,text/xml' }
+      });
+      const xml = String(response.data || '');
+      if (!xml.includes('<item')) {
+        this.recordSuccess();
+        return [];
+      }
+      const $ = cheerio.load(xml, { xmlMode: true });
+      const results = [];
+      $('item').each((_, el) => {
+        const title = $(el).find('title').first().text().trim();
+        const rawLink = $(el).find('link').first().text().trim();
+        let url = rawLink;
+        try {
+          const parsed = new URL(rawLink);
+          if (parsed.hostname.includes('bing.com') && parsed.searchParams.has('url')) {
+            url = parsed.searchParams.get('url') || rawLink;
+          }
+        } catch { /* keep rawLink */ }
+        const description = $(el).find('description').first().text().trim();
+        const publishedAt = $(el).find('pubDate').first().text().trim() || null;
+        if (url.startsWith('http') && title) {
+          results.push({ title, url, description, publishedAt, score: null, provider: this.name });
+        }
+      });
+      this.recordSuccess();
+      return results.slice(0, count);
+    } catch (err) {
+      this.recordFailure(err, !err.response || err.response?.status === 429 || err.response?.status === 403);
+      throw err;
+    }
+  }
+}
+
 export class DuckDuckGoHtmlProvider extends SearchProvider {
   constructor() {
-    super('duckduckgo', { minIntervalMs: 1200, cooldownMs: 10 * 60 * 1000 });
+    super('duckduckgo', { minIntervalMs: 1000, cooldownMs: 30 * 60 * 1000 });
   }
 
   async search(query, options = {}) {
@@ -122,7 +211,7 @@ export class DuckDuckGoHtmlProvider extends SearchProvider {
     try {
       const body = new URLSearchParams({ q: query, kl: options.region || 'wt-wt' });
       const response = await axios.post(DUCKDUCKGO_HTML_URL, body.toString(), {
-        timeout: 15000,
+        timeout: 4500,
         headers: {
           'User-Agent': BROWSER_UA,
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -147,46 +236,8 @@ export class DuckDuckGoHtmlProvider extends SearchProvider {
       this.recordSuccess();
       return results.slice(0, count);
     } catch (err) {
-      this.recordFailure(err, Boolean(err.rateLimited || err.response?.status === 429 || err.response?.status === 403));
-      throw err;
-    }
-  }
-}
-
-export class BingRssProvider extends SearchProvider {
-  constructor() {
-    super('bing-rss', { minIntervalMs: 900, cooldownMs: 10 * 60 * 1000 });
-  }
-
-  async search(query, options = {}) {
-    await this.waitRateLimit();
-    const count = Math.max(5, Math.min(25, options.count || 15));
-    try {
-      const response = await axios.get(BING_SEARCH_RSS_URL, {
-        params: { q: query, format: 'rss', count },
-        timeout: 15000,
-        headers: { 'User-Agent': BROWSER_UA, 'Accept': 'application/rss+xml,application/xml,text/xml' }
-      });
-      const xml = String(response.data || '');
-      if (!xml.includes('<item')) {
-        this.recordSuccess();
-        return [];
-      }
-      const $ = cheerio.load(xml, { xmlMode: true });
-      const results = [];
-      $('item').each((_, el) => {
-        const title = $(el).find('title').first().text().trim();
-        const url = $(el).find('link').first().text().trim();
-        const description = $(el).find('description').first().text().trim();
-        const publishedAt = $(el).find('pubDate').first().text().trim() || null;
-        if (url.startsWith('http') && title) {
-          results.push({ title, url, description, publishedAt, score: null, provider: this.name });
-        }
-      });
-      this.recordSuccess();
-      return results.slice(0, count);
-    } catch (err) {
-      this.recordFailure(err, err.response?.status === 429 || err.response?.status === 403);
+      const isNetworkOrTimeout = !err.response || err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT';
+      this.recordFailure(err, Boolean(isNetworkOrTimeout || err.rateLimited || err.response?.status === 429 || err.response?.status === 403));
       throw err;
     }
   }
@@ -210,7 +261,7 @@ export class SerperProvider extends SearchProvider {
         num: Math.max(5, Math.min(20, options.count || 15))
       }, {
         headers: { 'X-API-KEY': this.apiKey, 'Content-Type': 'application/json' },
-        timeout: 15000
+        timeout: 8000
       });
       this.recordSuccess();
       return (response.data?.organic || []).map(r => ({
@@ -222,7 +273,7 @@ export class SerperProvider extends SearchProvider {
         provider: this.name
       })).filter(r => r.url);
     } catch (err) {
-      this.recordFailure(err, err.response?.status === 429 || err.response?.status === 401);
+      this.recordFailure(err, !err.response || err.response?.status === 429 || err.response?.status === 401);
       throw err;
     }
   }
@@ -230,7 +281,7 @@ export class SerperProvider extends SearchProvider {
 
 export class TavilyProvider extends SearchProvider {
   constructor(apiKey = '') {
-    super('tavily', { minIntervalMs: 1500, cooldownMs: 20 * 60 * 1000 });
+    super('tavily', { minIntervalMs: 1200, cooldownMs: 20 * 60 * 1000 });
     this.apiKey = apiKey;
   }
 
@@ -246,7 +297,7 @@ export class TavilyProvider extends SearchProvider {
         max_results: Math.max(1, Math.min(10, options.count || 8)),
         include_answer: false,
         include_raw_content: false
-      }, { headers, timeout: 15000 });
+      }, { headers, timeout: 8000 });
       this.recordSuccess();
       return (response.data?.results || []).map(result => ({
         title: result.title || '',
@@ -258,28 +309,42 @@ export class TavilyProvider extends SearchProvider {
       })).filter(result => result.url);
     } catch (err) {
       const status = err.response?.status;
-      this.recordFailure(err, status === 429 || status === 403 || status === 401);
+      this.recordFailure(err, !err.response || status === 429 || status === 403 || status === 401);
       throw err;
     }
   }
 }
 
-// Direct zero-key public tech/startup/hackathon feeds (HN Algolia + GitHub)
 export async function discoverFromPublicTechFeeds(keywords = []) {
   const results = [];
   const focus = keywords.slice(0, 3).join(' ') || 'robotics AI embedded hackathon fellowship';
 
-  const hnQueries = [
-    `${focus} fellowship OR internship OR grant`,
-    'hardware robotics hackathon OR accelerator 2026 OR 2027'
-  ];
+  await Promise.allSettled([
+    // 1. Open Devpost Hackathons
+    axios.get(DEVPOST_HACKATHONS_URL, {
+      params: { 'status[]': 'open', 'challenge_type[]': 'online', order_by: 'recently-added' },
+      timeout: 5000,
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' }
+    }).then(resp => {
+      for (const h of (resp.data?.hackathons || []).slice(0, 12)) {
+        if (h.url && h.title) {
+          results.push({
+            title: h.title,
+            url: h.url,
+            description: `${h.title} — ${h.submission_period_dates || ''} (${h.prize_amount || 'Hackathon'})`,
+            publishedAt: null,
+            provider: 'devpost-api',
+            query: 'devpost-open-hackathons'
+          });
+        }
+      }
+    }),
 
-  for (const q of hnQueries) {
-    try {
-      const resp = await axios.get(HN_ALGOLIA_URL, {
-        params: { query: q, tags: 'story', hitsPerPage: 10 },
-        timeout: 10000
-      });
+    // 2. Hacker News Algolia (fellowships, grants, robotics/hardware)
+    axios.get(HN_ALGOLIA_URL, {
+      params: { query: `${focus} fellowship OR internship OR grant`, tags: 'story', hitsPerPage: 8 },
+      timeout: 5000
+    }).then(resp => {
       for (const hit of resp.data?.hits || []) {
         if (hit.url && hit.title) {
           results.push({
@@ -288,34 +353,36 @@ export async function discoverFromPublicTechFeeds(keywords = []) {
             description: hit.story_text || hit.title,
             publishedAt: hit.created_at || null,
             provider: 'hn-algolia',
-            query: q
+            query: focus
           });
         }
       }
-    } catch { /* non-fatal supplementary feed */ }
-  }
+    }),
 
-  try {
-    const ghHeaders = { Accept: 'application/vnd.github+json', 'User-Agent': 'orbiscope-arenaAI' };
-    if (process.env.GITHUB_TOKEN) ghHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-    const resp = await axios.get(GITHUB_REPOS_URL, {
-      params: { q: '(hackathon OR fellowship OR scholarship OR internships) (2026 OR 2027)', sort: 'updated', order: 'desc', per_page: 8 },
-      headers: ghHeaders,
-      timeout: 10000
-    });
-    for (const repo of resp.data?.items || []) {
-      if (repo.html_url) {
-        results.push({
-          title: repo.full_name,
-          url: repo.html_url,
-          description: repo.description || repo.full_name,
-          publishedAt: repo.updated_at || null,
-          provider: 'github-search',
-          query: 'github-opportunity-repos'
-        });
+    // 3. GitHub Public Opportunity Trackers
+    axios.get(GITHUB_REPOS_URL, {
+      params: { q: '(hackathon OR fellowship OR scholarship OR internships) (2026 OR 2027)', sort: 'updated', order: 'desc', per_page: 6 },
+      timeout: 5000,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'orbiscope-arenaAI',
+        ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {})
       }
-    }
-  } catch { /* non-fatal supplementary feed */ }
+    }).then(resp => {
+      for (const repo of resp.data?.items || []) {
+        if (repo.html_url) {
+          results.push({
+            title: repo.full_name,
+            url: repo.html_url,
+            description: repo.description || repo.full_name,
+            publishedAt: repo.updated_at || null,
+            provider: 'github-search',
+            query: 'github-opportunity-repos'
+          });
+        }
+      }
+    })
+  ]);
 
   return results;
 }
@@ -324,8 +391,9 @@ function buildProviderChain() {
   return [
     new SearXNGProvider(process.env.SEARXNG_URL),
     new SerperProvider(process.env.SERPER_API_KEY),
-    new DuckDuckGoHtmlProvider(),
     new BingRssProvider(),
+    new BingNewsRssProvider(),
+    new DuckDuckGoHtmlProvider(),
     new TavilyProvider(process.env.TAVILY_API_KEY)
   ];
 }
