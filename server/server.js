@@ -78,8 +78,15 @@ app.get('/api/discovery/providers', (req, res) => {
 
 let sseClients = [];
 const sendSSEUpdate = (logs) => {
-  sseClients.forEach(client => {
-    client.res.write(`data: ${JSON.stringify(logs)}\n\n`);
+  const payload = `data: ${JSON.stringify(logs)}\n\n`;
+  sseClients = sseClients.filter(client => {
+    if (!client?.res || client.res.writableEnded || client.res.destroyed) return false;
+    try {
+      client.res.write(payload);
+      return true;
+    } catch {
+      return false;
+    }
   });
 };
 
@@ -149,9 +156,11 @@ app.post('/api/discovery/run/:sourceId', async (req, res) => {
       if (['Expired', 'Closed'].includes(extracted.status)) continue;
       if (extracted.nigerianEligibility?.status === 'Ineligible') continue;
       if (isDuplicateOpportunity(extracted, existing)) continue;
-      const opportunity = new Opportunity({ ...extracted, source: source._id });
-      savedOpps.push(await opportunity.save());
-      registerSavedOpportunity(extracted, existing);
+      try {
+        const opportunity = await new Opportunity({ ...extracted, source: source._id }).save();
+        savedOpps.push(opportunity);
+        registerSavedOpportunity(extracted, existing);
+      } catch { /* skip invalid record */ }
     }
 
     const message = savedOpps.length
@@ -199,8 +208,10 @@ app.post('/api/discovery/run-all', async (req, res) => {
           duplicates += 1;
           continue;
         }
-        saved.push(await new Opportunity({ ...extracted, source: source._id }).save());
-        registerSavedOpportunity(extracted, existing);
+        try {
+          saved.push(await new Opportunity({ ...extracted, source: source._id }).save());
+          registerSavedOpportunity(extracted, existing);
+        } catch { /* skip invalid record */ }
       }
       totals.opportunitiesSaved += saved.length;
       totals.duplicatesSkipped += duplicates;
@@ -233,11 +244,24 @@ app.post('/api/discovery/search', async (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 
+  const keywordList = (Array.isArray(config.keywords) ? config.keywords : String(config.keywords || '').split(/[\n,]+/))
+    .map(k => String(k).trim())
+    .filter(Boolean);
+
+  // If the UI only searched Nigeria, add 2 global/remote queries so international STEM/tech opportunities aren't missed
+  const allQueriesHaveNigeria = queries.every(q => /\bnigeria\b/i.test(q));
+  if (allQueriesHaveNigeria && config.includeGlobal !== false && keywordList.length) {
+    const primary = keywordList.slice(0, 2).join(' OR ');
+    queries.push(
+      `(${primary}) (hackathon OR "remote internship" OR fellowship) (worldwide OR remote) (2026 OR 2027)`,
+      `(${primary}) ("fully funded" OR scholarship OR accelerator OR grant) ("international applicants" OR global) (2026 OR 2027)`
+    );
+  }
+
   const resultsPerQuery = Math.max(5, Math.min(20, Number(config.resultsPerQuery) || 12));
-  const pageLimit = Math.max(1, Math.min(45, Number(config.maxPages) || 30));
+  const pageLimit = Math.max(1, Math.min(30, Number(config.maxPages) || 24));
   const minRelevance = Number.isFinite(Number(config.minRelevance)) ? Number(config.minRelevance) : 35;
 
-  const searchLog = await ScrapeLog.create({ status: 'Started', message: `Bulk discovery started (${queries.length} queries)` });
   const stats = {
     queriesGenerated: queries.length,
     queriesExecuted: 0,
@@ -251,13 +275,14 @@ app.post('/api/discovery/search', async (req, res) => {
     pagesWithNoOpportunity: 0
   };
   const searchErrors = [];
+  let searchLog = null;
 
   try {
+    searchLog = await ScrapeLog.create({ status: 'Started', message: `Bulk discovery started (${queries.length} queries)` }).catch(() => null);
     sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Generated ${queries.length} targeted discovery queries`, timestamp: new Date().toISOString() }]);
 
-    const keywordList = Array.isArray(config.keywords) ? config.keywords : String(config.keywords || '').split(/[\n,]+/).filter(Boolean);
     const [queryResponses, feedResults] = await Promise.all([
-      mapWithConcurrency(queries, 2, async query => {
+      mapWithConcurrency(queries, 4, async query => {
         sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Searching: ${query}`, timestamp: new Date().toISOString() }]);
         stats.queriesExecuted += 1;
         try {
@@ -293,7 +318,9 @@ app.post('/api/discovery/search', async (req, res) => {
     }
 
     const pagesToVisit = uniqueResults.slice(0, pageLimit);
-    const extractedBatches = await mapWithConcurrency(pagesToVisit, 4, async result => {
+    const crawlDeadline = Date.now() + 35000;
+    const extractedBatches = await mapWithConcurrency(pagesToVisit, 6, async result => {
+      if (Date.now() > crawlDeadline) return [];
       stats.pagesVisited += 1;
       sendSSEUpdate([{ status: 'Crawling', activityType: 'crawl', message: `Inspecting: ${result.url}`, timestamp: new Date().toISOString() }]);
       const extraction = await discoveryEngine.crawlStatic(result.url);
@@ -336,20 +363,24 @@ app.post('/api/discovery/search', async (req, res) => {
         continue;
       }
 
-      const opportunity = await new Opportunity(opportunityData).save();
-      registerSavedOpportunity(opportunityData, existing);
-      saved.push(opportunity);
-      stats.opportunitiesSaved += 1;
-      sendSSEUpdate([{ status: 'Saving', activityType: 'save', message: `Saved (${opportunity.category}): ${opportunity.title}`, timestamp: new Date().toISOString() }]);
+      try {
+        const opportunity = await new Opportunity(opportunityData).save();
+        registerSavedOpportunity(opportunityData, existing);
+        saved.push(opportunity);
+        stats.opportunitiesSaved += 1;
+        sendSSEUpdate([{ status: 'Saving', activityType: 'save', message: `Saved (${opportunity.category}): ${opportunity.title}`, timestamp: new Date().toISOString() }]);
+      } catch (saveErr) {
+        searchErrors.push({ url: opportunityData.opportunityUrl, message: saveErr.message });
+      }
     }
 
     const message = `Discovery finished: ${stats.opportunitiesSaved} clean opportunities saved (skipped ${stats.duplicatesSkipped} duplicates, ${stats.filteredExpired} expired, ${stats.filteredIneligible} ineligible, ${stats.filteredNoise} low-relevance).`;
-    await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Success', message, timestamp: new Date() });
+    if (searchLog) await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Success', message, timestamp: new Date() }).catch(() => {});
     sendSSEUpdate([{ status: 'Success', activityType: 'complete', message, timestamp: new Date().toISOString() }]);
     res.json({ success: true, message, stats, opportunities: saved, errors: searchErrors.slice(0, 20) });
   } catch (err) {
     const statusCode = err.statusCode || 500;
-    await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
+    if (searchLog) await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
     sendSSEUpdate([{ status: 'Failed', activityType: 'error', message: err.message, timestamp: new Date().toISOString() }]);
     res.status(statusCode).json({ error: err.message, code: err.code || 'BULK_DISCOVERY_FAILED', stats });
   }
