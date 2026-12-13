@@ -1,171 +1,93 @@
-import React, { useState } from 'react';
-// Removed CSS import, using global tokens from _app.js
+import React, { useEffect, useState } from 'react';
 import Layout from "@/components/layouts/MainLayout";
-import { Settings, Database, Shield, Mail, Bell, Save } from 'lucide-react';
+import { Database, Server, Shield, Radio, RefreshCw, AlertCircle } from 'lucide-react';
 
 export default function ControlPanel() {
-  const [config, setConfig] = useState({
-    mongodbUri: process.env.NEXT_PUBLIC_MONGODB_URI || '',
-    scraperInterval: 60,
-    eligibilityThreshold: 75,
-    notificationEmail: '',
-    sseEnabled: true
-  });
+  const [health, setHealth] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  const [status, setStatus] = useState({
-    backend: 'Connected',
-    scraper: 'Idle',
-    database: 'Healthy',
-    notifications: 'Enabled'
-  });
-
-  const handleSave = () => {
-    // In production, save configuration to backend
-    alert('Configuration saved successfully!');
-    setStatus({ ...status, backend: 'Updated' });
+  const fetchHealth = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/health');
+      if (!response.ok) throw new Error(`Health check failed (${response.status})`);
+      setHealth(await response.json());
+    } catch (err) {
+      setError(err.message);
+      setHealth(null);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleChange = (e) => {
-    const { name, value, type, checked } = e.target;
-    setConfig({
-      ...config,
-      [name]: type === 'checkbox' ? checked : value
-    });
-  };
+  useEffect(() => { fetchHealth(); }, []);
+
+  const dbConnected = health?.dbConnected === true;
+  const backendOk = health?.status === 'ok';
+  const systemStatus = [
+    { label: 'Backend API', value: loading ? 'Checking…' : backendOk ? 'Available' : 'Unavailable', icon: <Server size={20} />, good: backendOk },
+    { label: 'Database', value: loading ? 'Checking…' : dbConnected ? 'Connected' : 'Not connected', icon: <Database size={20} />, good: dbConnected },
+    { label: 'Eligibility data', value: 'Evidence-based', icon: <Shield size={20} />, good: true },
+    { label: 'Activity stream', value: 'SSE endpoint', icon: <Radio size={20} />, good: backendOk }
+  ];
 
   return (
     <Layout title="Control Panel">
-      <main className="p-8">
-        <h1 style={{ fontSize: '2rem', color: 'var(--primary-green)', margin: 0 }}>Control Panel</h1>
-        
-        {/* System Status */}
-        <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)] mt-8">
-          <h2 style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0, marginBottom: '1rem' }}>System Status</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mt-4">
-            {[
-              { label: 'Backend API', value: status.backend, icon: <Database size={20} />, color: status.backend === 'Connected' ? '#247A58' : '#D9534F' },
-              { label: 'Scraper Engine', value: status.scraper, icon: <Settings size={20} />, color: status.scraper === 'Idle' ? '#185C43' : '#D99A37' },
-              { label: 'Database', value: status.database, icon: <Shield size={20} />, color: '#247A58' },
-              { label: 'Notifications', value: status.notifications, icon: <Bell size={20} />, color: '#185C43' }
-            ].map((stat, idx) => (
-              <div key={idx} className="p-4 border border-[var(--borders)] rounded-[var(--radius-md)] bg-[var(--very-pale-green)]">
-                <div className="flex items-center gap-3 mb-2">
-                  <div style={{ color: stat.color }}>{stat.icon}</div>
-                  <span style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>{stat.label}</span>
-                </div>
-                <p style={{ fontSize: '1.5rem', color: stat.color, margin: 0 }}>{stat.value}</p>
-              </div>
+      <main className="page">
+        <div className="settings-heading">
+          <div>
+            <h1 className="page-title">Control Panel</h1>
+            <p className="text-sm">Service health and configuration guidance.</p>
+          </div>
+          <button type="button" onClick={fetchHealth} disabled={loading} className="btn secondary">
+            <RefreshCw size={16} /> Refresh status
+          </button>
+        </div>
+
+        <section className="card settings-section">
+          <h2 className="h2" style={{ marginBottom: '1rem' }}>System Status</h2>
+          {error && <div className="error-state" style={{ marginBottom: '1rem' }}>{error}</div>}
+          <div className="stats-grid stats-grid-4">
+            {systemStatus.map(item => (
+              <article className="stat-card" key={item.label}>
+                <div className="settings-status-icon" aria-hidden="true"><span className={item.good ? 'status-dot good' : 'status-dot'} />{item.icon}</div>
+                <p className="stat-label">{item.label}</p>
+                <p className="settings-status-value">{item.value}</p>
+              </article>
             ))}
           </div>
-        </div>
-
-        {/* Configuration Form */}
-        <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)] mt-12">
-          <h2 style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0, marginBottom: '1rem' }}>Configuration</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mt-6">
-            
-            {/* Backend Settings */}
-            <div>
-              <h3 style={{ fontSize: '0.875rem', color: 'var(--primary-green)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Database size={16} /> Backend & Database
-              </h3>
-              <div className="space-y-4">
-                <div>
-                  <label style={{ fontSize: '0.875rem', display: 'block', marginBottom: '8px', color: 'var(--secondary-text)' }}>
-                    MongoDB URI
-                  </label>
-                  <input 
-                    type="text" 
-                    name="mongodbUri"
-                    value={config.mongodbUri}
-                    onChange={handleChange}
-                    className="w-full pl-3 py-2 border border-[var(--borders)] rounded-[var(--radius-md)] text-sm text-[var(--text-md)] focus:outline-none focus:border-[var(--primary-green)]"
-                    placeholder="mongodb://localhost:27017/orbiscope"
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.875rem', display: 'block', marginBottom: '8px', color: 'var(--secondary-text)' }}>
-                    Scraper Interval (minutes)
-                  </label>
-                  <input 
-                    type="number" 
-                    name="scraperInterval"
-                    value={config.scraperInterval}
-                    onChange={handleChange}
-                    className="w-full pl-3 py-2 border border-[var(--borders)] rounded-[var(--radius-md)] text-sm text-[var(--text-md)] focus:outline-none focus:border-[var(--primary-green)]"
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.875rem', display: 'block', marginBottom: '8px', color: 'var(--secondary-text)' }}>
-                    Eligibility Threshold (%)
-                  </label>
-                  <input 
-                    type="range" 
-                    name="eligibilityThreshold"
-                    min="0" max="100"
-                    value={config.eligibilityThreshold}
-                    onChange={handleChange}
-                    className="w-full accent-[var(--primary-green)]"
-                  />
-                  <div className="flex justify-between mt-1 text-sm text-[var(--secondary-text)]">
-                    <span>0%</span>
-                    <span>{config.eligibilityThreshold}%</span>
-                    <span>100%</span>
-                  </div>
-                </div>
-              </div>
+          {!loading && !dbConnected && (
+            <div className="settings-notice">
+              <AlertCircle size={18} />
+              <p>Database is disconnected. Opportunity and source records are unavailable, and discovery is disabled; no sample opportunities are being presented as real. Configure <code>MONGODB_URI</code> in the server environment and restart the API to enable persistent discovery.</p>
             </div>
+          )}
+        </section>
 
-            {/* Notifications & Alerts */}
-            <div>
-              <h3 style={{ fontSize: '0.875rem', color: 'var(--primary-green)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Bell size={16} /> Notifications
-              </h3>
-              <div className="space-y-4">
-                <div>
-                  <label style={{ fontSize: '0.875rem', display: 'block', marginBottom: '8px', color: 'var(--secondary-text)' }}>
-                    Notification Email
-                  </label>
-                  <input 
-                    type="email" 
-                    name="notificationEmail"
-                    value={config.notificationEmail}
-                    onChange={handleChange}
-                    className="w-full pl-3 py-2 border border-[var(--borders)] rounded-[var(--radius-md)] text-sm text-[var(--text-md)] focus:outline-none focus:border-[var(--primary-green)]"
-                    placeholder="admin@orbiscope.ng"
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <input 
-                      type="checkbox" 
-                      name="sseEnabled"
-                      checked={config.sseEnabled}
-                      onChange={handleChange}
-                      className="w-4 h-4 accent-[var(--primary-green)]"
-                    />
-                    <label style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>
-                      Enable Live SSE Activity Stream
-                    </label>
-                  </div>
-                  <span style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>
-                    {config.sseEnabled ? 'Active' : 'Disabled'}
-                  </span>
-                </div>
-              </div>
+        <section className="card settings-section">
+          <h2 className="h2" style={{ marginBottom: '0.5rem' }}>Configuration</h2>
+          <p className="text-sm" style={{ marginBottom: '1.25rem' }}>Runtime configuration is managed by the server environment. Secrets are never displayed in this dashboard.</p>
+          <div className="settings-config-list">
+            <div className="settings-config-item">
+              <div><strong>Database connection</strong><p className="text-sm">Set <code>MONGODB_URI</code> in the server environment.</p></div>
+              <span className={`badge${loading ? ' neutral' : dbConnected ? '' : ' danger'}`}>{loading ? 'Checking' : dbConnected ? 'Connected' : 'Needs setup'}</span>
+            </div>
+            <div className="settings-config-item">
+              <div><strong>External service keys</strong><p className="text-sm">Add required API keys to server environment variables; do not place secrets in client configuration.</p></div>
+              <span className="badge neutral">Server-side only</span>
+            </div>
+            <div className="settings-config-item">
+              <div><strong>Discovery schedule</strong><p className="text-sm">No configurable scheduler is exposed by the current API.</p></div>
+              <span className="badge neutral">Not configured</span>
+            </div>
+            <div className="settings-config-item">
+              <div><strong>Email notifications</strong><p className="text-sm">No notification provider is configured by the current API.</p></div>
+              <span className="badge neutral">Not configured</span>
             </div>
           </div>
-
-          {/* Save Button */}
-          <div className="mt-8 flex justify-end">
-            <button 
-              onClick={handleSave}
-              className="flex items-center gap-2 px-6 py-2 bg-[var(--primary-green)] text-white rounded-[var(--radius-md)] hover:bg-[var(--secondary-green)] transition-colors text-sm"
-            >
-              <Save size={16} /> Save Configuration
-            </button>
-          </div>
-        </div>
+        </section>
       </main>
     </Layout>
   );
