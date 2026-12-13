@@ -52,6 +52,7 @@ export async function fetchPublicPage(value, { timeout = 15000, maxContentLength
       maxContentLength,
       maxRedirects: 0,
       responseType: 'text',
+      transformResponse: [data => (typeof data === 'string' ? data : String(data || ''))],
       validateStatus: status => status < 400,
       headers: { ...DEFAULT_HEADERS, ...headers }
     });
