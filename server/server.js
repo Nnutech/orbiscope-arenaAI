@@ -7,7 +7,7 @@ import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { Opportunity, Source, ScrapeLog, UserProfile, RecurringSeries } from './models/index.js';
 import * as discoveryEngine from './services/discovery/engine.js';
-import { searchWeb, SearchProviderConfigurationError } from './services/discovery/searchProvider.js';
+import { searchWeb } from './services/discovery/searchProvider.js';
 import { generateSearchQueries, normalizeSearchUrl } from './services/discovery/queryGenerator.js';
 
 dotenv.config();
@@ -204,7 +204,7 @@ app.post('/api/discovery/search', async (req, res) => {
     sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Generated ${queries.length} search queries`, timestamp: new Date().toISOString() }]);
     const discoveredResults = [];
 
-    const queryResponses = await mapWithConcurrency(queries, 3, async query => {
+    const queryResponses = await mapWithConcurrency(queries, 2, async query => {
       sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Searching the web for: ${query}`, timestamp: new Date().toISOString() }]);
       stats.queriesExecuted += 1;
       try {
@@ -213,8 +213,7 @@ app.post('/api/discovery/search', async (req, res) => {
         sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Search returned ${results.length} results`, timestamp: new Date().toISOString() }]);
         return { query, results };
       } catch (err) {
-        if (err instanceof SearchProviderConfigurationError) throw err;
-        searchErrors.push({ query, message: err.response?.status ? `Search provider returned HTTP ${err.response.status}` : 'Search provider request failed' });
+        searchErrors.push({ query, message: err.response?.status ? `Tavily returned HTTP ${err.response.status}` : 'Tavily search request failed' });
         sendSSEUpdate([{ status: 'Failed', activityType: 'search', message: `Search failed for query: ${query}`, timestamp: new Date().toISOString() }]);
         return { query, results: [] };
       }
@@ -222,7 +221,7 @@ app.post('/api/discovery/search', async (req, res) => {
     queryResponses.forEach(({ query, results }) => discoveredResults.push(...results.map(result => ({ ...result, query }))));
 
     if (stats.queriesExecuted > 0 && stats.queriesExecuted === searchErrors.length) {
-      const searchFailure = new Error('Every web search query failed. Check the search provider configuration and API quota.');
+      const searchFailure = new Error('Every web search query failed. Tavily keyless access may be rate-limited; wait and try fewer queries.');
       searchFailure.statusCode = 502;
       throw searchFailure;
     }
@@ -278,7 +277,7 @@ app.post('/api/discovery/search', async (req, res) => {
     sendSSEUpdate([{ status: 'Success', activityType: 'complete', message, timestamp: new Date().toISOString() }]);
     res.json({ success: true, message, stats, opportunities: saved, errors: searchErrors.slice(0, 20) });
   } catch (err) {
-    const statusCode = err instanceof SearchProviderConfigurationError ? err.statusCode : (err.statusCode || 500);
+    const statusCode = err.statusCode || 500;
     await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
     sendSSEUpdate([{ status: 'Failed', activityType: 'error', message: err.message, timestamp: new Date().toISOString() }]);
     res.status(statusCode).json({ error: err.message, code: err.code || 'BULK_DISCOVERY_FAILED', stats });

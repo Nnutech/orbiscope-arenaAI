@@ -270,8 +270,8 @@ export default function DiscoveryEngine() {
         <section className="card bulk-search-card">
           <div className="bulk-search-heading">
             <div>
-              <h2 className="h2">Keyword Web Search (Optional Provider)</h2>
-              <p className="text-sm">Searches the wider web using Brave. It requires a Brave Search API key and may require a paid plan. Use the no-provider source scan above if you don’t want a search subscription.</p>
+              <h2 className="h2">Free Keyword Web Search</h2>
+              <p className="text-sm">Uses Tavily’s keyless search mode—no API key, account or payment card. It is rate-limited, so use smaller query batches if it returns a limit error. For an even more predictable no-provider option, scan your saved sources above.</p>
             </div>
             <Search size={22} color="var(--primary-green)" />
           </div>
@@ -321,7 +321,7 @@ export default function DiscoveryEngine() {
               </div>
             </div>
             <div className="bulk-search-submit">
-              <p className="text-sm">Optional: requires <code>BRAVE_SEARCH_API_KEY</code> on the API service. Searches are limited to the query and page caps above.</p>
+              <p className="text-sm">Tavily keyless requests are rate-limited. Searches are bounded by the query and page caps above; there is no paid upgrade or key in this code path.</p>
               <button className="btn" type="submit" disabled={bulkLoading}>
                 <Search size={16} /> {bulkLoading ? 'Searching and inspecting…' : 'Start Bulk Search'}
               </button>
