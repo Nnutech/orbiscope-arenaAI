@@ -1,15 +1,36 @@
-const DEFAULT_LOCATIONS = ['Nigeria', 'Nigerian universities', 'West Africa', 'Africa'];
-const OPPORTUNITY_INTENTS = [
-  'call for applications',
-  'competition OR challenge',
-  'grant OR fellowship OR internship',
-  'innovation award OR hackathon'
+const DEFAULT_LOCATIONS = [
+  'Nigeria',
+  'Africa',
+  'remote OR worldwide',
+  'international students OR global'
 ];
+
+const OPPORTUNITY_INTENTS = [
+  '("call for applications" OR "apply now") (2026 OR 2027)',
+  '(hackathon OR "innovation challenge" OR competition) (2026 OR 2027)',
+  '(fellowship OR "remote internship" OR "research program") (2026 OR 2027)',
+  '("fully funded" OR scholarship OR accelerator OR "startup grant") (2026 OR 2027)'
+];
+
 const RELATED_TERMS = {
-  engineering: ['robotics', 'electronics', 'embedded systems', 'mechanical design', 'student engineering award'],
-  robotics: ['robotics competition', 'student design challenge'],
-  technology: ['AI innovation challenge', 'technology fellowship', 'startup accelerator'],
-  innovation: ['prototype funding', 'young innovators award', 'innovation challenge']
+  engineering: ['mechatronics', 'robotics', 'embedded systems', 'automation', 'hardware engineering'],
+  mechatronics: ['robotics competition', 'embedded systems', 'autonomous drone', 'IoT challenge'],
+  robotics: ['autonomous systems', 'drone competition', 'AI robotics fellowship'],
+  embedded: ['IoT hardware grant', 'ESP32 Arduino competition', 'firmware engineering internship'],
+  ai: ['machine learning hackathon', 'AI research fellowship', 'artificial intelligence challenge'],
+  software: ['developer hackathon', 'remote software internship', 'open source fellowship'],
+  technology: ['deep tech accelerator', 'hardware startup grant', 'AI innovation challenge'],
+  innovation: ['prototype funding', 'hardware startup challenge', 'engineering innovation award'],
+  scholarship: ['fully funded STEM scholarship', 'Erasmus Mundus engineering', 'research fellowship'],
+  startup: ['tech incubator', 'hardware accelerator', 'seed grant startup']
+};
+
+export const PROFILE_PRESET_CONFIG = {
+  keywords: ['robotics', 'AI', 'embedded systems', 'mechatronics', 'software engineering', 'hardware startup'],
+  categories: ['hackathon', 'scholarship', 'remote internship', 'accelerator', 'research fellowship'],
+  geographicScope: ['Nigeria', 'Africa', 'worldwide remote', 'international students'],
+  excludeDomains: ['pinterest.com', 'facebook.com', 'instagram.com', 'youtube.com', 'tiktok.com'],
+  maxQueries: 12
 };
 
 const list = value => (Array.isArray(value) ? value : String(value || '').split(/[\n,]+/))
@@ -41,7 +62,7 @@ function expandKeywords(keywords) {
       if (lower.includes(key)) related.forEach(term => expanded.add(term));
     }
   }
-  return [...expanded].slice(0, 16);
+  return [...expanded].slice(0, 18);
 }
 
 export function generateSearchQueries(input = {}) {
@@ -58,25 +79,24 @@ export function generateSearchQueries(input = {}) {
   if (dateFrom && dateTo && dateFrom > dateTo) throw new Error('Start date must be before or equal to end date.');
 
   const terms = expandKeywords([...keywords, ...categories]);
-  const maxQueries = Math.max(1, Math.min(12, Number(input.maxQueries) || 8));
+  const maxQueries = Math.max(1, Math.min(20, Number(input.maxQueries) || 10));
   const variants = includeDomains.length ? includeDomains : [''];
   const queries = [];
   const queryLimit = Math.min(maxQueries, terms.length * scopes.length * OPPORTUNITY_INTENTS.length * variants.length);
   let round = 0;
+
   while (queries.length < queryLimit) {
-    const termIndex = round % terms.length;
-    const intentIndex = Math.floor(round / terms.length) % OPPORTUNITY_INTENTS.length;
-    const scopeIndex = Math.floor(round / (terms.length * OPPORTUNITY_INTENTS.length)) % scopes.length;
-    const domainIndex = Math.floor(round / (terms.length * OPPORTUNITY_INTENTS.length * scopes.length)) % variants.length;
-    const term = terms[termIndex];
-    const intent = OPPORTUNITY_INTENTS[intentIndex];
-    const scope = scopes[scopeIndex];
-    const domain = variants[domainIndex];
+    const term = terms[round % terms.length];
+    const intent = OPPORTUNITY_INTENTS[Math.floor(round / terms.length) % OPPORTUNITY_INTENTS.length];
+    const scope = scopes[Math.floor(round / (terms.length * OPPORTUNITY_INTENTS.length)) % scopes.length];
+    const domain = variants[Math.floor(round / (terms.length * OPPORTUNITY_INTENTS.length * scopes.length)) % variants.length];
+
     const parts = [term, intent, scope];
     if (domain) parts.push(`site:${domain}`);
     excludeDomains.forEach(excluded => parts.push(`-site:${excluded}`));
     if (dateFrom) parts.push(`after:${dateFrom}`);
     if (dateTo) parts.push(`before:${dateTo}`);
+
     const query = parts.join(' ');
     if (!queries.includes(query)) queries.push(query);
     round += 1;
@@ -88,7 +108,7 @@ export function normalizeSearchUrl(value) {
   try {
     const url = new URL(value);
     url.hash = '';
-    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid'].forEach(key => url.searchParams.delete(key));
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'ref'].forEach(key => url.searchParams.delete(key));
     return url.href.replace(/\/$/, '');
   } catch {
     return '';
