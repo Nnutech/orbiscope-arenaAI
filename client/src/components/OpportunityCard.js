@@ -1,28 +1,28 @@
-import Link from 'next/link';
-// Removed CSS import, using global tokens from _app.js
-
 export default function OpportunityCard({ opportunity }) {
-  const deadline = opportunity.applicationDeadline ? new Date(opportunity.applicationDeadline).toLocaleDateString() : 'TBD';
-  const statusColor = opportunity.status === 'Open' ? '#247A58' : '#718078';
+  const deadline = opportunity.applicationDeadline ? new Date(opportunity.applicationDeadline).toLocaleDateString() : 'Not stated';
+  const statusClass = opportunity.status === 'Open' ? '' : ' neutral';
+  const eligibility = opportunity.nigerianEligibility?.status || '';
+  const eligibilityClass = eligibility.includes('Verified') ? '' : eligibility.includes('Potentially') ? ' warning' : ' neutral';
+  const evidenceUrl = opportunity.opportunityUrl || opportunity.sourceUrl;
 
   return (
-    <Link href={`/opportunity/${opportunity._id}`} className="card hover:shadow-md transition-shadow block">
-      <div className="flex justify-between items-start mb-4">
-        <span style={{ color: statusColor, fontSize: '0.875rem' }}>{opportunity.status}</span>
-        <span style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>Deadline: {deadline}</span>
+    <article className="opp-card">
+      <div className="opp-meta" style={{ justifyContent: 'space-between', marginBottom: '1rem' }}>
+        <span className={`badge${statusClass}`}>{opportunity.status || 'Unknown'}</span>
+        <span className="text-sm">Deadline: {deadline}</span>
       </div>
-      <h3 style={{ fontSize: '1.5rem', marginBottom: '12px', color: 'var(--primary-green)' }}>{opportunity.title}</h3>
-      <p style={{ fontSize: '0.875rem', marginBottom: '12px', lineHeight: '1.4', color: 'var(--primary-text)' }}>
-        {opportunity.shortDescription || 'No description provided. Click to view details.'}
-      </p>
-      <div className="flex gap-2">
-        <span style={{ background: '#E9F4ED', padding: '4px 8px', borderRadius: '4px', fontSize: '0.875rem', color: 'var(--primary-green)' }}>
-          {opportunity.category}
-        </span>
-        <span style={{ background: '#F4F9F5', padding: '4px 8px', borderRadius: '4px', fontSize: '0.875rem', color: 'var(--secondary-text)' }}>
-          {opportunity.geographicScope}
-        </span>
+      <h3>{opportunity.title}</h3>
+      <p>{opportunity.shortDescription || opportunity.description || 'No description extracted.'}</p>
+      <div className="opp-meta">
+        {opportunity.category && <span className="badge">{opportunity.category}</span>}
+        {opportunity.geographicScope && <span className="badge neutral">{opportunity.geographicScope}</span>}
+        {eligibility && <span className={`badge${eligibilityClass}`}>Nigeria: {eligibility}</span>}
       </div>
-    </Link>
+      {evidenceUrl && (
+        <p className="text-sm" style={{ marginTop: '0.75rem', overflowWrap: 'anywhere' }}>
+          Evidence source: <a href={evidenceUrl} target="_blank" rel="noreferrer">Open source page</a>
+        </p>
+      )}
+    </article>
   );
 }

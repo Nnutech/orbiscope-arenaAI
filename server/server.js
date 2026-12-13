@@ -3,10 +3,10 @@ import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import axios from 'axios';
-import cheerio from 'cheerio';
+import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { Opportunity, Source, ScrapeLog, UserProfile, RecurringSeries } from './models/index.js';
-import { engine } from './services/discovery/engine.js';
+import * as discoveryEngine from './services/discovery/engine.js';
 
 dotenv.config();
 
@@ -16,15 +16,19 @@ const port = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json());
 
-// MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => console.log('Connected to MongoDB'))
-  .catch((err) => console.error('MongoDB connection error:', err));
+// MongoDB Connection (graceful fallback for dev without DB)
+let dbConnected = false;
+mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 3000 })
+  .then(() => { dbConnected = true; console.log('Connected to MongoDB'); })
+  .catch((err) => console.error('MongoDB connection error (running in fallback mode):', err.message));
+
+app.get('/api/health', (req, res) => res.json({ status: 'ok', dbConnected, dataMode: dbConnected ? 'database' : 'unavailable' }));
 
 // --- ROUTES ---\\
 
 // 1. Opportunities API
 app.get('/api/opportunities', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; no opportunity records can be served.', dataMode: 'unavailable' });
   try {
     const opportunities = await Opportunity.find().sort({ dateDiscovered: -1 });
     res.json(opportunities);
@@ -34,6 +38,7 @@ app.get('/api/opportunities', async (req, res) => {
 });
 
 app.post('/api/opportunities', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; opportunity was not saved.', dataMode: 'unavailable' });
   try {
     const newOpportunity = new Opportunity(req.body);
     const saved = await newOpportunity.save();
@@ -45,6 +50,7 @@ app.post('/api/opportunities', async (req, res) => {
 
 // 2. Sources API
 app.get('/api/sources', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; no source records can be served.', dataMode: 'unavailable' });
   try {
     const sources = await Source.find();
     res.json(sources);
@@ -54,6 +60,7 @@ app.get('/api/sources', async (req, res) => {
 });
 
 app.post('/api/sources', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; source was not saved.', dataMode: 'unavailable' });
   try {
     const newSource = new Source(req.body);
     const saved = await newSource.save();
@@ -65,65 +72,40 @@ app.post('/api/sources', async (req, res) => {
 
 // 3. Discovery Engine API
 app.post('/api/discovery/run/:sourceId', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; discovery was not run.', dataMode: 'unavailable' });
+  let source;
+  let log;
   try {
-    const source = await Source.findById(req.params.sourceId);
+    source = await Source.findById(req.params.sourceId);
     if (!source) return res.status(404).json({ error: 'Source not found' });
+    log = await ScrapeLog.create({ source: source._id, status: 'Started', message: `Discovery started for ${source.name}` });
 
-    // Log start
-    const log = await ScrapeLog.create({
-      source: source._id,
-      status: 'Started',
-      message: `Discovery started for ${source.name}`
-    });
-
-    // Trigger discovery engine (in production, this would be async/background)
-    // For now, simulate extraction
-    const result = await engine.runDiscovery(source);
-    
-    // Simulate extraction and save opportunities
-    const mockOpportunities = [
-      {
-        title: `Innovation Grant ${source.name}`,
-        description: `Opportunity for Nigerian innovators in ${source.type} sector.`,
-        shortDescription: `Grant for ${source.name} innovation projects.`,
-        status: 'Open',
-        applicationDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-        category: 'Innovation',
-        geographicScope: 'Nigeria',
-        nigerianEligibility: {
-          status: 'Verified Eligible',
-          reason: 'Based on location and category'
-        },
-        source: source._id
-      }
-    ];
-
-    const savedOpps = [];
-    for (const oppData of mockOpportunities) {
-      const opp = new Opportunity(oppData);
-      savedOpps.push(await opp.save());
+    const result = await discoveryEngine.runDiscovery(source);
+    if (!result.success) {
+      await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: result.error, timestamp: new Date() });
+      sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: result.error, timestamp: new Date() }]);
+      return res.status(502).json({ success: false, error: result.error, count: 0, opportunities: [] });
     }
 
-    // Update log
-    await ScrapeLog.updateOne(
-      { _id: log._id },
-      { status: 'Success', message: `Discovered ${savedOpps.length} opportunities`, timestamp: new Date() }
-    );
+    const savedOpps = [];
+    for (const extracted of result.data) {
+      // Persist only records containing source-linked extraction evidence.
+      if (!extracted.title || !extracted.description || !extracted.sourceUrl || !extracted.evidence?.title || !extracted.evidence?.description) continue;
+      const opportunity = new Opportunity({ ...extracted, source: source._id });
+      savedOpps.push(await opportunity.save());
+    }
 
-    // Send SSE update
-    sendSSEUpdate([{ ...log._doc, status: 'Success', message: `Discovered ${savedOpps.length} opportunities` }]);
-
-    res.json({ success: true, count: savedOpps.length, opportunities: savedOpps });
+    const message = savedOpps.length
+      ? `Discovered and saved ${savedOpps.length} evidence-backed opportunities`
+      : 'Discovery completed; no opportunities with sufficient source evidence were found';
+    await ScrapeLog.updateOne({ _id: log._id }, { status: 'Success', message, timestamp: new Date() });
+    await Source.updateOne({ _id: source._id }, { lastScraped: new Date() });
+    sendSSEUpdate([{ ...log.toObject(), status: 'Success', message, timestamp: new Date() }]);
+    res.json({ success: true, count: savedOpps.length, message, opportunities: savedOpps });
   } catch (err) {
-    // Log failure
-    await ScrapeLog.create({
-      source: req.params.sourceId,
-      status: 'Failed',
-      message: err.message,
-      timestamp: new Date()
-    });
-    sendSSEUpdate([{ status: 'Failed', message: err.message, timestamp: new Date() }]);
-    res.status(500).json({ error: err.message });
+    if (log) await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
+    if (log) sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: err.message, timestamp: new Date() }]);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -147,6 +129,10 @@ app.get('/api/sse/activity', (req, res) => {
 
   // Initial data
   const fetchInitial = async () => {
+    if (!dbConnected) {
+      res.write(`data: ${JSON.stringify([{ status: 'Idle', message: 'Scraper idle — DB not connected, running in fallback mode', timestamp: new Date().toISOString() }])}\n\n`);
+      return;
+    }
     try {
       const latestLogs = await ScrapeLog.find().sort({ timestamp: -1 }).limit(5);
       res.write(`data: ${JSON.stringify(latestLogs)}\n\n`);
@@ -163,6 +149,9 @@ app.get('/api/sse/activity', (req, res) => {
 
 // 5. Analytics API (Dashboard Stats)
 app.get('/api/analytics/summary', async (req, res) => {
+  if (!dbConnected) {
+    return res.status(503).json({ error: 'Database unavailable; analytics cannot be calculated.', dataMode: 'unavailable' });
+  }
   try {
     const total = await Opportunity.countDocuments();
     const open = await Opportunity.countDocuments({ status: 'Open' });
@@ -173,6 +162,73 @@ app.get('/api/analytics/summary', async (req, res) => {
     const pending = await Opportunity.countDocuments({ 'nigerianEligibility.status': 'Requires Manual Verification' });
 
     res.json({ total, open, nigerianPotentially, nigerianVerified, closingSoon, sources, pending });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Historical discovery counts based on persisted opportunity discovery timestamps.
+// Fallback/sample records are not presented as historical analytics.
+app.get('/api/analytics/trends', async (req, res) => {
+  const allowedRanges = { '7d': 7, '30d': 30, '90d': 90 };
+  const range = req.query.range || '7d';
+  const days = allowedRanges[range];
+  if (!days && range !== 'All') return res.status(400).json({ error: 'range must be one of: 7d, 30d, 90d, All' });
+  if (!dbConnected) return res.json({ available: false, range, points: [] });
+
+  try {
+    const start = new Date();
+    start.setUTCHours(0, 0, 0, 0);
+    if (days) start.setUTCDate(start.getUTCDate() - (days - 1));
+    const match = days ? { dateDiscovered: { $gte: start, $lte: new Date() } } : { dateDiscovered: { $lte: new Date() } };
+    const grouped = await Opportunity.aggregate([
+      { $match: match },
+      { $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$dateDiscovered', timezone: 'UTC' } },
+        count: { $sum: 1 }
+      } },
+      { $sort: { _id: 1 } }
+    ]);
+    let points;
+    if (days) {
+      const counts = new Map(grouped.map(item => [item._id, item.count]));
+      points = Array.from({ length: days }, (_, index) => {
+        const date = new Date(start);
+        date.setUTCDate(start.getUTCDate() + index);
+        const key = date.toISOString().slice(0, 10);
+        return { date: key, count: counts.get(key) || 0 };
+      });
+    } else {
+      points = grouped.map(item => ({ date: item._id, count: item.count }));
+    }
+    res.json({ available: true, range, points });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Per-source opportunity totals derived from persisted source references.
+app.get('/api/analytics/source-performance', async (req, res) => {
+  if (!dbConnected) return res.json({ available: false, sources: [] });
+
+  try {
+    const sources = await Source.find().select('name type isActive lastScraped').lean();
+    const counts = await Opportunity.aggregate([
+      { $match: { source: { $ne: null } } },
+      { $group: { _id: '$source', opportunitiesFound: { $sum: 1 } } }
+    ]);
+    const countBySource = new Map(counts.map(item => [String(item._id), item.opportunitiesFound]));
+    res.json({
+      available: true,
+      sources: sources.map(source => ({
+        _id: source._id,
+        name: source.name,
+        type: source.type,
+        isActive: source.isActive,
+        lastScraped: source.lastScraped || null,
+        opportunitiesFound: countBySource.get(String(source._id)) || 0
+      }))
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

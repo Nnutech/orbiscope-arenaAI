@@ -1,10 +1,13 @@
+import { Sidebar } from '@/components/layouts/Sidebar';
+import { TopNav } from '@/components/layouts/TopNav';
+
 export default function MainLayout({ children, title }) {
   return (
-    <div className="flex h-screen bg-[var(--main-bg)] text-[var(--primary-text)]">
+    <div className="layout">
       <Sidebar />
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="layout-main">
         <TopNav title={title} />
-        <div className="flex-1 overflow-y-auto">
+        <div className="layout-content">
           {children}
         </div>
       </div>
@@ -13,5 +16,3 @@ export default function MainLayout({ children, title }) {
 }
 
 export const Layout = MainLayout;
-
-// Remove the CSS import, it's already in _app.js

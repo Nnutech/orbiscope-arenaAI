@@ -1,154 +1,174 @@
-import React, { useState, useEffect } from 'react';
-// Removed CSS import, using global tokens from _app.js
+import React, { useEffect, useState } from 'react';
 import Layout from "@/components/layouts/MainLayout";
-import { BarChart3, PieChart, TrendingUp, Users, Globe, Filter } from 'lucide-react';
+import { BarChart3, TrendingUp, Users, Globe, Filter } from 'lucide-react';
+
+const RANGES = [
+  { value: '7d', label: 'Last 7 Days' },
+  { value: '30d', label: 'Last 30 Days' },
+  { value: '90d', label: 'Last 90 Days' },
+  { value: 'All', label: 'All Time' }
+];
 
 export default function AnalyticsDashboard() {
   const [summary, setSummary] = useState(null);
+  const [sources, setSources] = useState([]);
+  const [trend, setTrend] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [timeRange, setTimeRange] = useState('7d');
 
   useEffect(() => {
-    const fetchSummary = async () => {
+    let cancelled = false;
+    const fetchAnalytics = async () => {
+      setLoading(true);
+      setError(null);
       try {
-        const response = await fetch('/api/analytics/summary');
-        const data = await response.json();
-        setSummary(data);
+        const [summaryResponse, trendResponse, performanceResponse] = await Promise.all([
+          fetch('/api/analytics/summary'),
+          fetch(`/api/analytics/trends?range=${timeRange}`),
+          fetch('/api/analytics/source-performance')
+        ]);
+        if (!summaryResponse.ok) throw new Error('Unable to load analytics summary');
+        const data = await summaryResponse.json();
+        const trendData = trendResponse.ok ? await trendResponse.json() : null;
+        const performanceData = performanceResponse.ok ? await performanceResponse.json() : null;
+        if (!cancelled) {
+          setSummary(data);
+          setTrend(trendData);
+          setSources(performanceData?.available ? performanceData.sources : []);
+        }
       } catch (err) {
         console.error('Error fetching analytics:', err);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
-    fetchSummary();
+    fetchAnalytics();
+    return () => { cancelled = true; };
   }, [timeRange]);
+
+  const stats = summary ? [
+    { label: 'Total Discovered', value: summary.total ?? 0, icon: <TrendingUp size={21} /> },
+    { label: 'Open Opportunities', value: summary.open ?? 0, icon: <Users size={21} /> },
+    { label: 'Nigerian Eligible', value: summary.nigerianPotentially ?? 0, icon: <Globe size={21} /> },
+    { label: 'Closing Soon', value: summary.closingSoon ?? 0, icon: <Filter size={21} /> }
+  ] : [];
+
+  const total = Number(summary?.total) || 0;
+  const eligibilityCount = Number(summary?.nigerianPotentially) || 0;
+  const verifiedCount = Number(summary?.nigerianVerified) || 0;
+  const eligibilityPercent = total ? Math.min(100, Math.round(eligibilityCount / total * 100)) : 0;
+  const verifiedPercent = total ? Math.min(100, Math.round(verifiedCount / total * 100)) : 0;
 
   return (
     <Layout title="Analytics Dashboard">
-      <main className="p-8">
-        <h1 style={{ fontSize: '2rem', color: 'var(--primary-green)', margin: 0 }}>Analytics & Insights</h1>
-        
-        {/* Time Range Filter */}
-        <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)] flex flex-col md:flex-row items-center justify-between gap-4 mt-8">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="text-[var(--primary-green)]" size={20} />
-            <h2 style={{ fontSize: '1.25rem', color: 'var(--primary-green)', margin: 0 }}>Performance Overview</h2>
+      <main className="page">
+        <h1 className="page-title">Analytics &amp; Insights</h1>
+
+        <section className="card analytics-toolbar">
+          <div className="analytics-heading">
+            <BarChart3 size={21} />
+            <h2 className="h2">Performance Overview</h2>
           </div>
-          <div className="flex gap-2">
-            {['7d', '30d', '90d', 'All'].map(range => (
-              <button 
-                key={range}
-                onClick={() => setTimeRange(range)}
-                className={`px-4 py-2 rounded-[var(--radius-md)] text-sm transition-colors ${
-                  timeRange === range 
-                    ? 'bg-[var(--primary-green)] text-white' 
-                    : 'border border-[var(--borders)] text-[var(--secondary-text)] hover:bg-[var(--very-pale-green)]'
-                }`}
+          <div className="analytics-ranges" role="group" aria-label="Time range">
+            {RANGES.map(range => (
+              <button
+                key={range.value}
+                type="button"
+                onClick={() => setTimeRange(range.value)}
+                className={`filter-btn${timeRange === range.value ? ' active' : ''}`}
+                aria-pressed={timeRange === range.value}
               >
-                {range === '7d' ? 'Last 7 Days' : range === '30d' ? 'Last 30 Days' : range === '90d' ? 'Last 90 Days' : 'All Time'}
+                {range.label}
               </button>
             ))}
           </div>
-        </div>
+        </section>
 
-        {/* Summary Stats */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mt-8">
-          {loading ? (
-            [1, 2, 3, 4].map(i => (
-              <div key={i} className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--pale-green)] h-32 animate-[skeleton-pulse_1.5s_infinite_alternate]" style={{ opacity: 0.6 }} />
-            ))
-          ) : summary ? (
-            [
-              { label: 'Total Discovered', value: summary.total, icon: <TrendingUp size={24} />, color: '#247A58' },
-              { label: 'Open Opportunities', value: summary.open, icon: <Users size={24} />, color: '#185C43' },
-              { label: 'Nigerian Eligible', value: summary.nigerianPotentially, icon: <Globe size={24} />, color: '#D99A37' },
-              { label: 'Closing Soon', value: summary.closingSoon, icon: <Filter size={24} />, color: '#D9534F' }
-            ].map((stat, idx) => (
-              <div key={idx} className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)]">
-                <div className="flex justify-between items-start mb-4">
-                  <div className="p-2 rounded-[var(--radius-md)]" style={{ backgroundColor: `${stat.color}15`, color: stat.color }}>
-                    {stat.icon}
+        {error && <div className="error-state" style={{ marginTop: '1rem' }}>{error}</div>}
+
+        {loading ? (
+          <div className="loading-state">Loading analytics...</div>
+        ) : summary ? (
+          <>
+            <section className="stats-grid stats-grid-4 analytics-stats" aria-label="Opportunity summary">
+              {stats.map(stat => (
+                <article key={stat.label} className="stat-card">
+                  <div className="analytics-stat-icon">{stat.icon}</div>
+                  <p className="stat-label">{stat.label}</p>
+                  <p className="stat-value">{stat.value}</p>
+                  {stat.label === 'Nigerian Eligible' && (
+                    <p className="text-sm">{verifiedCount} verified</p>
+                  )}
+                </article>
+              ))}
+            </section>
+
+            <section className="analytics-chart-grid">
+              <article className="card">
+                <h2 className="h2" style={{ marginBottom: '1rem' }}>Discoveries Over Time</h2>
+                {trend?.available && trend.points.length > 0 ? (
+                  <div className="analytics-trend-chart" aria-label={`Daily opportunity discoveries over ${timeRange}`}>
+                    {trend.points.map(point => {
+                      const max = Math.max(...trend.points.map(item => item.count), 1);
+                      const height = point.count ? Math.max(4, point.count / max * 100) : 0;
+                      return (
+                        <div className="analytics-trend-column" key={point.date} title={`${point.date}: ${point.count}`}>
+                          <strong>{point.count || ''}</strong>
+                          <div className="analytics-trend-track"><div className="analytics-trend-fill" style={{ height: `${height}%` }} /></div>
+                          <span>{point.date.slice(5)}</span>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <span style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>{stat.label}</span>
-                </div>
-                <p style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0 }}>{stat.value}</p>
-                <p style={{ fontSize: '0.875rem', color: 'var(--secondary-text)', marginTop: '4px' }}>
-                  {stat.label === 'Nigerian Eligible' ? `${summary.nigerianVerified} Verified` : ''}
-                </p>
-              </div>
-            ))
-          ) : (
-            <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)] text-center py-12">
-              <p style={{ fontSize: '0.875rem', color: 'var(--secondary-text)' }}>No analytics data available.</p>
-            </div>
-          )}
-        </div>
-
-        {/* Charts Section (Placeholder for Recharts integration) */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-12">
-          <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)]">
-            <h2 style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0, marginBottom: '1rem' }}>Opportunity Trends</h2>
-            <div className="mt-4 h-64 bg-[var(--very-pale-green)] border border-[var(--borders)] rounded-[var(--radius-md)] flex items-center justify-center text-sm text-[var(--secondary-text)]">
-              [Recharts Opportunity Trend Chart Placeholder]
-            </div>
-          </div>
-          <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)]">
-            <h2 style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0, marginBottom: '1rem' }}>Eligibility Distribution</h2>
-            <div className="mt-4 h-64 bg-[var(--very-pale-green)] border border-[var(--borders)] rounded-[var(--radius-md)] flex items-center justify-center text-sm text-[var(--secondary-text)]">
-              [Recharts Eligibility Pie Chart Placeholder]
-            </div>
-          </div>
-        </div>
-
-        {/* Source Performance */}
-        <div className="card border border-[var(--borders)] rounded-[var(--radius-md)] p-6 bg-[var(--white)] shadow-[0_1px_3px_rgba(0,0,0,0.1)] mt-12">
-          <h2 style={{ fontSize: '1.5rem', color: 'var(--primary-green)', margin: 0, marginBottom: '1rem' }}>Source Performance</h2>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--borders)]">
-                  <th className="p-3 text-sm text-[var(--secondary-text)]">Source Name</th>
-                  <th className="p-3 text-sm text-[var(--secondary-text)]">Total Found</th>
-                  <th className="p-3 text-sm text-[var(--secondary-text)]">Eligible</th>
-                  <th className="p-3 text-sm text-[var(--secondary-text)]">Success Rate</th>
-                  <th className="p-3 text-sm text-[var(--secondary-text)]">Last Scraped</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  [1, 2, 3].map(i => (
-                    <tr key={i} className="border-b border-[var(--borders)]">
-                      <td colSpan="5" className="p-3 h-12 bg-[var(--pale-green)] animate-[skeleton-pulse_1.5s_infinite_alternate]" style={{ opacity: 0.6 }}></td>
-                    </tr>
-                  ))
-                ) : summary?.sources ? (
-                  // Mock data based on summary
-                  [
-                    { name: 'Nigerian Innovation Portal', total: 124, eligible: 89, rate: '92%', last: '2026-11-14' },
-                    { name: 'Tech Nigeria RSS', total: 87, eligible: 64, rate: '88%', last: '2026-11-15' },
-                    { name: 'University Grants PDF', total: 45, eligible: 32, rate: '76%', last: '2026-11-13' }
-                  ].map((source, idx) => (
-                    <tr key={idx} className="border-b border-[var(--borders)] hover:bg-[var(--very-pale-green)] transition-colors">
-                      <td className="p-3 text-sm">{source.name}</td>
-                      <td className="p-3 text-sm">{source.total}</td>
-                      <td className="p-3 text-sm text-[var(--primary-green)]">{source.eligible}</td>
-                      <td className="p-3 text-sm">
-                        <span className={`px-2 py-1 rounded-[var(--radius-sm)] ${source.rate === '92%' ? 'bg-[var(--pale-green)] text-[var(--primary-green)]' : 'bg-[var(--soft-green)] text-[var(--secondary-green)]'}`}>
-                          {source.rate}
-                        </span>
-                      </td>
-                      <td className="p-3 text-sm text-[var(--secondary-text)]">{source.last}</td>
-                    </tr>
-                  ))
                 ) : (
-                  <tr>
-                    <td colSpan="5" className="p-3 text-center text-sm text-[var(--secondary-text)]">No source data available</td>
-                  </tr>
+                  <div className="empty-state">{trend?.available ? 'No opportunities were discovered during this range.' : 'Historical discovery data is unavailable while the database is disconnected.'}</div>
                 )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+              </article>
+              <article className="card">
+                <h2 className="h2" style={{ marginBottom: '1rem' }}>Nigerian Eligibility</h2>
+                <p className="text-sm" style={{ marginBottom: '1rem' }}>Counts are based on the API summary; this does not imply independent verification.</p>
+                <div className="analytics-bars">
+                  <div className="analytics-bar-row">
+                    <span>Potentially eligible</span>
+                    <div className="analytics-bar-track"><div className="analytics-bar-fill" style={{ width: `${eligibilityPercent}%` }} /></div>
+                    <strong>{eligibilityCount}</strong>
+                  </div>
+                  <div className="analytics-bar-row">
+                    <span>Verified</span>
+                    <div className="analytics-bar-track"><div className="analytics-bar-fill verified" style={{ width: `${verifiedPercent}%` }} /></div>
+                    <strong>{verifiedCount}</strong>
+                  </div>
+                </div>
+              </article>
+            </section>
+
+            <section className="card analytics-sources">
+              <h2 className="h2" style={{ marginBottom: '1rem' }}>Sources</h2>
+              {sources.length === 0 ? (
+                <div className="empty-state">Source performance data is unavailable while the database is disconnected.</div>
+              ) : (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead><tr><th>Source</th><th>Type</th><th>Status</th><th>Last Scraped</th><th>Opportunities Found</th></tr></thead>
+                    <tbody>{sources.map((source, index) => (
+                      <tr key={source._id || `${source.name}-${index}`}>
+                        <td>{source.name || 'Unnamed source'}</td>
+                        <td>{source.type || '—'}</td>
+                        <td><span className={`badge${source.isActive ? '' : ' neutral'}`}>{source.isActive ? 'Active' : 'Inactive'}</span></td>
+                        <td>{source.lastScraped ? new Date(source.lastScraped).toLocaleDateString() : 'Not recorded'}</td>
+                        <td>{source.opportunitiesFound}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        ) : (
+          <div className="empty-state">No analytics data available.</div>
+        )}
       </main>
     </Layout>
   );
