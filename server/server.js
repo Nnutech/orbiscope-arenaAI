@@ -259,7 +259,7 @@ app.post('/api/discovery/search', async (req, res) => {
   }
 
   const resultsPerQuery = Math.max(5, Math.min(20, Number(config.resultsPerQuery) || 12));
-  const pageLimit = Math.max(1, Math.min(30, Number(config.maxPages) || 24));
+  const pageLimit = Math.max(28, Math.min(45, Number(config.maxPages) || 35));
   const minRelevance = Number.isFinite(Number(config.minRelevance)) ? Number(config.minRelevance) : 35;
 
   const stats = {
@@ -298,8 +298,16 @@ app.post('/api/discovery/search', async (req, res) => {
       discoverFromPublicTechFeeds(keywordList)
     ]);
 
-    const discoveredResults = [...feedResults];
-    queryResponses.forEach(({ query, results }) => discoveredResults.push(...results.map(r => ({ ...r, query }))));
+    // Round-robin interleave across all queries so every topic gets top results inspected
+    const interleavedWeb = [];
+    const maxLen = Math.max(0, ...queryResponses.map(q => q.results.length));
+    for (let i = 0; i < maxLen; i += 1) {
+      for (const { query, results } of queryResponses) {
+        if (results[i]) interleavedWeb.push({ ...results[i], query });
+      }
+    }
+
+    const discoveredResults = [...interleavedWeb, ...feedResults];
     stats.searchResults += feedResults.length;
 
     if (!discoveredResults.length && stats.queriesExecuted > 0 && stats.queriesExecuted === searchErrors.length) {
@@ -310,10 +318,16 @@ app.post('/api/discovery/search', async (req, res) => {
 
     const uniqueResults = [];
     const seenUrls = new Set();
+    const preExtractedItems = [];
     for (const result of discoveredResults) {
       const canonical = normalizeSearchUrl(result.url);
       if (!canonical || seenUrls.has(canonical)) continue;
       seenUrls.add(canonical);
+      if (result.skipCrawl && result.preExtracted && typeof discoveryEngine.createOpportunity === 'function') {
+        const built = discoveryEngine.createOpportunity(result.preExtracted);
+        if (built) preExtractedItems.push({ ...built, discoveryQuery: result.query });
+        continue;
+      }
       uniqueResults.push({ ...result, canonicalUrl: canonical });
     }
 
@@ -339,6 +353,7 @@ app.post('/api/discovery/search', async (req, res) => {
       }));
     });
 
+    extractedBatches.push(preExtractedItems);
     const existing = await loadExistingFingerprints();
     const candidates = extractedBatches
       .flat()
