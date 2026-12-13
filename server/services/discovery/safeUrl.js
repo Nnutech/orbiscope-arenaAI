@@ -2,6 +2,12 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import axios from 'axios';
 
+const DEFAULT_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9'
+};
+
 function isPrivateIpv4(address) {
   const parts = address.split('.').map(Number);
   if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return true;
@@ -16,8 +22,6 @@ function isPublicAddress(address) {
   if (family === 4) return !isPrivateIpv4(address);
   if (family === 6) {
     const normalized = address.toLowerCase();
-    // Global unicast IPv6 only. Reject loopback, link-local, unique-local,
-    // IPv4-mapped, and other special-purpose address ranges.
     return normalized.startsWith('2') || normalized.startsWith('3');
   }
   return false;
@@ -39,9 +43,9 @@ export async function assertPublicHttpUrl(value) {
   return parsed;
 }
 
-export async function fetchPublicPage(value, { timeout = 15000, maxContentLength = 5 * 1024 * 1024 } = {}) {
+export async function fetchPublicPage(value, { timeout = 15000, maxContentLength = 5 * 1024 * 1024, headers = {} } = {}) {
   let current = value;
-  for (let redirect = 0; redirect <= 4; redirect += 1) {
+  for (let redirect = 0; redirect <= 5; redirect += 1) {
     await assertPublicHttpUrl(current);
     const response = await axios.get(current, {
       timeout,
@@ -49,7 +53,7 @@ export async function fetchPublicPage(value, { timeout = 15000, maxContentLength
       maxRedirects: 0,
       responseType: 'text',
       validateStatus: status => status < 400,
-      headers: { 'User-Agent': 'OpportunityRadarBot/1.0 (+public opportunity discovery)' }
+      headers: { ...DEFAULT_HEADERS, ...headers }
     });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.location;
