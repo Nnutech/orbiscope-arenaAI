@@ -1,33 +1,33 @@
 import axios from 'axios';
 
-const BRAVE_SEARCH_URL = 'https://api.search.brave.com/res/v1/web/search';
+const TAVILY_SEARCH_URL = 'https://api.tavily.com/search';
 
-export class SearchProviderConfigurationError extends Error {
-  constructor() {
-    super('Brave Search is not configured. Add BRAVE_SEARCH_API_KEY to the API server environment.');
-    this.name = 'SearchProviderConfigurationError';
-    this.statusCode = 503;
-    this.code = 'SEARCH_PROVIDER_NOT_CONFIGURED';
-  }
+// Keyless mode is free and requires no account or API key. Tavily rate-limits
+// this access mode; callers should report limits rather than retrying endlessly.
+export function getTavilySearchHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'X-Tavily-Access-Mode': 'keyless'
+  };
 }
 
 export async function searchWeb(query, count = 5) {
-  const apiKey = process.env.BRAVE_SEARCH_API_KEY;
-  if (!apiKey) throw new SearchProviderConfigurationError();
-
-  const response = await axios.get(BRAVE_SEARCH_URL, {
-    params: { q: query, count },
-    headers: {
-      Accept: 'application/json',
-      'X-Subscription-Token': apiKey
-    },
+  const response = await axios.post(TAVILY_SEARCH_URL, {
+    query,
+    search_depth: 'basic',
+    max_results: Math.max(1, Math.min(10, count)),
+    include_answer: false,
+    include_raw_content: false
+  }, {
+    headers: getTavilySearchHeaders(),
     timeout: 15000
   });
 
-  return (response.data?.web?.results || []).map(result => ({
+  return (response.data?.results || []).map(result => ({
     title: result.title || '',
     url: result.url || '',
-    description: result.description || '',
-    publishedAt: result.page_age || result.age || null
+    description: result.content || '',
+    publishedAt: result.published_date || null,
+    score: result.score ?? null
   })).filter(result => result.url);
 }

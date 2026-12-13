@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSearchQueries, normalizeSearchUrl } from '../services/discovery/queryGenerator.js';
-import { searchWeb, SearchProviderConfigurationError } from '../services/discovery/searchProvider.js';
+import { getTavilySearchHeaders } from '../services/discovery/searchProvider.js';
 import { assertPublicHttpUrl } from '../services/discovery/safeUrl.js';
 import { extractData } from '../services/discovery/engine.js';
 
@@ -30,7 +30,7 @@ test('rejects missing keywords, malformed domains and inverted date ranges', () 
 });
 
 test('normalizes tracking parameters from duplicate search result URLs', () => {
-  assert.equal(normalizeSearchUrl('https://example.org/grant/?utm_source=brave#details'), 'https://example.org/grant');
+  assert.equal(normalizeSearchUrl('https://example.org/grant/?utm_source=search#details'), 'https://example.org/grant');
 });
 
 test('rejects loopback URLs before any HTTP request', async () => {
@@ -46,13 +46,8 @@ test('returns no extracted opportunity without evidence or opportunity indicator
   assert.match(result.evidence.description, /robotics challenge/i);
 });
 
-test('reports missing Brave credentials without making a provider request', async () => {
-  const previousKey = process.env.BRAVE_SEARCH_API_KEY;
-  delete process.env.BRAVE_SEARCH_API_KEY;
-  try {
-    await assert.rejects(() => searchWeb('robotics Nigeria'), SearchProviderConfigurationError);
-  } finally {
-    if (previousKey === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
-    else process.env.BRAVE_SEARCH_API_KEY = previousKey;
-  }
+test('uses Tavily keyless mode without requiring a secret', () => {
+  const headers = getTavilySearchHeaders();
+  assert.equal(headers['X-Tavily-Access-Mode'], 'keyless');
+  assert.equal(headers.Authorization, undefined);
 });
