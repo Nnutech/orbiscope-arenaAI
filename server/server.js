@@ -7,6 +7,8 @@ import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { Opportunity, Source, ScrapeLog, UserProfile, RecurringSeries } from './models/index.js';
 import * as discoveryEngine from './services/discovery/engine.js';
+import { searchWeb, SearchProviderConfigurationError } from './services/discovery/searchProvider.js';
+import { generateSearchQueries, normalizeSearchUrl } from './services/discovery/queryGenerator.js';
 
 dotenv.config();
 
@@ -116,6 +118,123 @@ const sendSSEUpdate = (logs) => {
     client.res.write(`data: ${JSON.stringify(logs)}\n\n`);
   });
 };
+
+const mapWithConcurrency = async (items, concurrency, mapper) => {
+  const output = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      output[index] = await mapper(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return output;
+};
+
+// Bulk internet search: generate multiple provider queries, crawl the returned
+// public pages, and persist only records with extracted source evidence.
+app.post('/api/discovery/search', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; bulk discovery cannot save results.' });
+
+  const config = req.body || {};
+  let queries;
+  try {
+    queries = generateSearchQueries(config);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const resultsPerQuery = Math.max(1, Math.min(10, Number(config.resultsPerQuery) || 5));
+  const pageLimit = Math.max(1, Math.min(12, Number(config.maxPages) || 12));
+  const searchLog = await ScrapeLog.create({ status: 'Started', message: `Bulk discovery started (${queries.length} generated queries)` });
+  const stats = { queriesGenerated: queries.length, queriesExecuted: 0, searchResults: 0, pagesVisited: 0, opportunitiesSaved: 0, duplicatesSkipped: 0, pagesWithNoOpportunity: 0 };
+  const searchErrors = [];
+
+  try {
+    sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Generated ${queries.length} search queries`, timestamp: new Date().toISOString() }]);
+    const discoveredResults = [];
+
+    const queryResponses = await mapWithConcurrency(queries, 3, async query => {
+      sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Searching the web for: ${query}`, timestamp: new Date().toISOString() }]);
+      stats.queriesExecuted += 1;
+      try {
+        const results = await searchWeb(query, resultsPerQuery);
+        stats.searchResults += results.length;
+        sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Search returned ${results.length} results`, timestamp: new Date().toISOString() }]);
+        return { query, results };
+      } catch (err) {
+        if (err instanceof SearchProviderConfigurationError) throw err;
+        searchErrors.push({ query, message: err.response?.status ? `Search provider returned HTTP ${err.response.status}` : 'Search provider request failed' });
+        sendSSEUpdate([{ status: 'Failed', activityType: 'search', message: `Search failed for query: ${query}`, timestamp: new Date().toISOString() }]);
+        return { query, results: [] };
+      }
+    });
+    queryResponses.forEach(({ query, results }) => discoveredResults.push(...results.map(result => ({ ...result, query }))));
+
+    if (stats.queriesExecuted > 0 && stats.queriesExecuted === searchErrors.length) {
+      const searchFailure = new Error('Every web search query failed. Check the search provider configuration and API quota.');
+      searchFailure.statusCode = 502;
+      throw searchFailure;
+    }
+
+    const uniqueResults = [];
+    const seenUrls = new Set();
+    for (const result of discoveredResults) {
+      const canonical = normalizeSearchUrl(result.url);
+      if (!canonical || seenUrls.has(canonical)) continue;
+      seenUrls.add(canonical);
+      uniqueResults.push({ ...result, canonicalUrl: canonical });
+    }
+    const pagesToVisit = uniqueResults.slice(0, pageLimit);
+    const extractedBatches = await mapWithConcurrency(pagesToVisit, 3, async result => {
+      stats.pagesVisited += 1;
+      sendSSEUpdate([{ status: 'Crawling', activityType: 'crawl', message: `Inspecting search result: ${result.url}`, timestamp: new Date().toISOString() }]);
+      const extraction = await discoveryEngine.crawlStatic(result.url);
+      if (!extraction.success) {
+        searchErrors.push({ url: result.url, message: extraction.error });
+        sendSSEUpdate([{ status: 'Failed', activityType: 'crawl', message: `Could not fetch ${result.url}: ${extraction.error}`, timestamp: new Date().toISOString() }]);
+        return [];
+      }
+      if (!extraction.data.length) {
+        stats.pagesWithNoOpportunity += 1;
+        sendSSEUpdate([{ status: 'Extracting', activityType: 'extract', message: `No evidence-backed opportunity found at ${result.url}`, timestamp: new Date().toISOString() }]);
+        return [];
+      }
+      sendSSEUpdate([{ status: 'Extracting', activityType: 'extract', message: `Extracted ${extraction.data.length} evidence-backed candidate(s) from ${result.url}`, timestamp: new Date().toISOString() }]);
+      return extraction.data.map(item => ({ ...item, opportunityUrl: item.opportunityUrl || result.url, discoveryQuery: result.query }));
+    });
+
+    const saved = [];
+    for (const opportunityData of extractedBatches.flat()) {
+      const canonicalOpportunityUrl = normalizeSearchUrl(opportunityData.opportunityUrl || opportunityData.sourceUrl);
+      const duplicate = await Opportunity.exists({
+        $or: [
+          ...(canonicalOpportunityUrl ? [{ opportunityUrl: canonicalOpportunityUrl }, { sourceUrl: canonicalOpportunityUrl }] : []),
+          { title: opportunityData.title, sourceUrl: opportunityData.sourceUrl }
+        ]
+      });
+      if (duplicate) {
+        stats.duplicatesSkipped += 1;
+        continue;
+      }
+      const opportunity = await new Opportunity(opportunityData).save();
+      saved.push(opportunity);
+      stats.opportunitiesSaved += 1;
+      sendSSEUpdate([{ status: 'Saving', activityType: 'save', message: `Saved evidence-backed opportunity: ${opportunity.title}`, timestamp: new Date().toISOString() }]);
+    }
+
+    const message = `Bulk discovery finished: searched ${stats.queriesExecuted} queries, inspected ${stats.pagesVisited} pages, saved ${stats.opportunitiesSaved} opportunities`;
+    await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Success', message, timestamp: new Date() });
+    sendSSEUpdate([{ status: 'Success', activityType: 'complete', message, timestamp: new Date().toISOString() }]);
+    res.json({ success: true, message, stats, opportunities: saved, errors: searchErrors.slice(0, 20) });
+  } catch (err) {
+    const statusCode = err instanceof SearchProviderConfigurationError ? err.statusCode : (err.statusCode || 500);
+    await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
+    sendSSEUpdate([{ status: 'Failed', activityType: 'error', message: err.message, timestamp: new Date().toISOString() }]);
+    res.status(statusCode).json({ error: err.message, code: err.code || 'BULK_DISCOVERY_FAILED', stats });
+  }
+});
 
 // 4. Live Scraper Activity (SSE)
 app.get('/api/sse/activity', (req, res) => {

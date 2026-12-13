@@ -9,6 +9,7 @@ const modelsMap = {
     sourceUrl: String,
     opportunityUrl: String,
     evidence: { type: Schema.Types.Mixed },
+    discoveryQuery: String,
     status: { type: String, enum: ['Open', 'Closed', 'Expired', 'Applied', 'Unknown'], default: 'Unknown' },
     applicationDeadline: Date,
     category: String,
