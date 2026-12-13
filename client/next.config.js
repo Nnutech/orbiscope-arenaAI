@@ -1,5 +1,5 @@
 /** @type {import('next').NextConfig} */
-const apiBaseUrl = (process.env.API_BASE_URL || 'http://localhost:3001/api').replace(/\/$/, '');
+const apiBaseUrl = 'https://orbiscope-arenaai-1.onrender.com/api';
 
 const nextConfig = {
   async rewrites() {
