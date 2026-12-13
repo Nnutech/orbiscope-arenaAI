@@ -353,7 +353,7 @@ const extractData = (html, sourceUrl) => {
 
 const crawlStatic = async (url) => {
   try {
-    const { response, finalUrl } = await fetchPublicPage(url, { timeout: 20000 });
+    const { response, finalUrl } = await fetchPublicPage(url, { timeout: 7500 });
     const $ = cheerio.load(response.data);
     const extracted = extractOpportunityElements($, finalUrl);
     const pageOpportunity = extracted.length ? null : extractData(response.data, finalUrl);
@@ -439,5 +439,6 @@ export {
   crawlRSS,
   extractData,
   runDiscovery,
+  createOpportunity,
   analyzeNigerianEligibilityInternal as analyzeNigerianEligibility
 };
