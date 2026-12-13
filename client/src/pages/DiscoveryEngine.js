@@ -11,6 +11,23 @@ export default function DiscoveryEngine() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [bulkConfig, setBulkConfig] = useState({
+    keywords: 'engineering competition, robotics, innovation challenge',
+    geographicScope: 'Nigeria, Nigerian universities, West Africa, Africa',
+    categories: '',
+    dateFrom: '',
+    dateTo: '',
+    includeDomains: '',
+    excludeDomains: '',
+    maxQueries: 8,
+    resultsPerQuery: 5,
+    maxPages: 12
+  });
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkError, setBulkError] = useState(null);
+  const [bulkStats, setBulkStats] = useState(null);
+  const [bulkWarnings, setBulkWarnings] = useState([]);
+  const [bulkResults, setBulkResults] = useState([]);
   const intervalRef = useRef(null);
 
   const fetchSources = async () => {
@@ -43,6 +60,47 @@ export default function DiscoveryEngine() {
     return () => eventSource.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleBulkSearch = async (event) => {
+    event.preventDefault();
+    setBulkLoading(true);
+    setBulkError(null);
+    setBulkStats(null);
+    setBulkWarnings([]);
+    setBulkResults([]);
+    try {
+      const response = await fetch('/api/discovery/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...bulkConfig,
+          keywords: bulkConfig.keywords.split(/[\n,]+/).map(value => value.trim()).filter(Boolean),
+          geographicScope: bulkConfig.geographicScope.split(/[\n,]+/).map(value => value.trim()).filter(Boolean),
+          categories: bulkConfig.categories.split(/[\n,]+/).map(value => value.trim()).filter(Boolean),
+          includeDomains: bulkConfig.includeDomains.split(/[\n,]+/).map(value => value.trim()).filter(Boolean),
+          excludeDomains: bulkConfig.excludeDomains.split(/[\n,]+/).map(value => value.trim()).filter(Boolean)
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Bulk search failed');
+      setBulkStats(data.stats);
+      setBulkWarnings(data.errors || []);
+      setBulkResults(data.opportunities || []);
+      setResults(data.opportunities || []);
+      setDiscoveryStatus('Completed');
+      setProgress(100);
+    } catch (err) {
+      setBulkError(err.message);
+      setDiscoveryStatus('Failed');
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  const updateBulkConfig = (event) => {
+    const { name, value } = event.target;
+    setBulkConfig(previous => ({ ...previous, [name]: value }));
+  };
 
   const handleRunDiscovery = async () => {
     if (!selectedSource) return;
@@ -150,6 +208,103 @@ export default function DiscoveryEngine() {
           </div>
           {error && <div className="error-state" style={{ marginTop: '1rem' }}>{error}</div>}
         </div>
+
+        <section className="card bulk-search-card">
+          <div className="bulk-search-heading">
+            <div>
+              <h2 className="h2">Bulk Internet Search</h2>
+              <p className="text-sm">Generate multiple queries, search the web, inspect public pages and save only evidence-backed opportunities.</p>
+            </div>
+            <Search size={22} color="var(--primary-green)" />
+          </div>
+          <form onSubmit={handleBulkSearch}>
+            <div className="bulk-search-grid">
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-keywords">Search keywords (comma or line separated)</label>
+                <textarea id="bulk-keywords" className="form-textarea" name="keywords" rows="3" value={bulkConfig.keywords} onChange={updateBulkConfig} required placeholder="engineering competitions, robotics, AI challenge" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-geography">Geographic scope</label>
+                <textarea id="bulk-geography" className="form-textarea" name="geographicScope" rows="3" value={bulkConfig.geographicScope} onChange={updateBulkConfig} placeholder="Nigeria, West Africa, Africa" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-categories">Categories (optional)</label>
+                <input id="bulk-categories" className="form-input" name="categories" value={bulkConfig.categories} onChange={updateBulkConfig} placeholder="robotics, research, scholarships" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-include-domains">Limit to domains (optional)</label>
+                <input id="bulk-include-domains" className="form-input" name="includeDomains" value={bulkConfig.includeDomains} onChange={updateBulkConfig} placeholder="university.edu.ng, ieee.org" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-exclude-domains">Exclude domains (optional)</label>
+                <input id="bulk-exclude-domains" className="form-input" name="excludeDomains" value={bulkConfig.excludeDomains} onChange={updateBulkConfig} placeholder="example.com" />
+              </div>
+              <div className="bulk-date-fields">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="bulk-date-from">Published after</label>
+                  <input id="bulk-date-from" className="form-input" type="date" name="dateFrom" value={bulkConfig.dateFrom} onChange={updateBulkConfig} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="bulk-date-to">Published before</label>
+                  <input id="bulk-date-to" className="form-input" type="date" name="dateTo" value={bulkConfig.dateTo} onChange={updateBulkConfig} />
+                </div>
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-max-queries">Maximum queries (1–12)</label>
+                <input id="bulk-max-queries" className="form-input" type="number" min="1" max="12" name="maxQueries" value={bulkConfig.maxQueries} onChange={updateBulkConfig} />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-results-per-query">Results per query (1–10)</label>
+                <input id="bulk-results-per-query" className="form-input" type="number" min="1" max="10" name="resultsPerQuery" value={bulkConfig.resultsPerQuery} onChange={updateBulkConfig} />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="bulk-max-pages">Pages to inspect (1–12)</label>
+                <input id="bulk-max-pages" className="form-input" type="number" min="1" max="12" name="maxPages" value={bulkConfig.maxPages} onChange={updateBulkConfig} />
+              </div>
+            </div>
+            <div className="bulk-search-submit">
+              <p className="text-sm">Requires <code>BRAVE_SEARCH_API_KEY</code> on the API service. Searches are limited to the query and page caps above.</p>
+              <button className="btn" type="submit" disabled={bulkLoading}>
+                <Search size={16} /> {bulkLoading ? 'Searching and inspecting…' : 'Start Bulk Search'}
+              </button>
+            </div>
+          </form>
+          {bulkError && <div className="error-state" role="alert">{bulkError}</div>}
+          {bulkStats && (
+            <div className="bulk-search-stats" aria-live="polite">
+              <span><strong>{bulkStats.queriesExecuted}</strong> queries run</span>
+              <span><strong>{bulkStats.searchResults}</strong> web results</span>
+              <span><strong>{bulkStats.pagesVisited}</strong> pages inspected</span>
+              <span><strong>{bulkStats.opportunitiesSaved}</strong> opportunities saved</span>
+              <span><strong>{bulkStats.duplicatesSkipped}</strong> duplicates skipped</span>
+            </div>
+          )}
+          {bulkWarnings.length > 0 && (
+            <div className="bulk-warning-list" role="status">
+              <strong>Some searches or pages could not be processed:</strong>
+              <ul>{bulkWarnings.map((warning, index) => (
+                <li key={`${warning.url || warning.query || 'warning'}-${index}`}>
+                  {warning.url || warning.query ? `${warning.url || warning.query}: ` : ''}{warning.message}
+                </li>
+              ))}</ul>
+            </div>
+          )}
+          {bulkResults.length > 0 && (
+            <div className="bulk-results-list">
+              <h3 className="section-title">Saved from this search</h3>
+              {bulkResults.map((opportunity, index) => (
+                <article className="bulk-result-row" key={opportunity._id || `${opportunity.sourceUrl}-${index}`}>
+                  <div>
+                    <h4>{opportunity.title}</h4>
+                    <p className="text-sm">{opportunity.shortDescription || opportunity.description}</p>
+                    <p className="text-sm">Eligibility: {opportunity.nigerianEligibility?.status || 'Unknown'} — {opportunity.nigerianEligibility?.reason || 'Needs verification'}</p>
+                  </div>
+                  <a className="btn secondary" href={opportunity.opportunityUrl || opportunity.sourceUrl} target="_blank" rel="noreferrer">View evidence</a>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
 
         {/* Progress & Status */}
         {discoveryStatus !== 'Idle' && (

@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
-import axios from 'axios';
+import { fetchPublicPage } from './safeUrl.js';
 
 const analyzeNigerianEligibilityInternal = (title, description, sourceUrl) => {
   const text = `${title} ${description} ${sourceUrl}`.toLowerCase();
@@ -29,11 +29,14 @@ const analyzeNigerianEligibilityInternal = (title, description, sourceUrl) => {
 };
 
 const cleanText = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+const opportunityTerms = ['call for applications', 'call for entries', 'competition', 'challenge', 'grant', 'fellowship', 'internship', 'scholarship', 'accelerator', 'funding', 'prize', 'hackathon', 'award', 'programme', 'program'];
 
 const createOpportunity = ({ title, description, deadlineText, category, sourceUrl, link }) => {
   const safeTitle = cleanText(title);
   const safeDescription = cleanText(description);
   if (!safeTitle || safeTitle.length < 4 || !safeDescription) return null;
+  const combinedText = `${safeTitle} ${safeDescription}`.toLowerCase();
+  if (!opportunityTerms.some(term => combinedText.includes(term))) return null;
 
   const deadlineDate = deadlineText ? new Date(cleanText(deadlineText)) : null;
   const eligibility = analyzeNigerianEligibilityInternal(safeTitle, safeDescription, sourceUrl);
@@ -64,7 +67,10 @@ const extractOpportunityElements = ($, sourceUrl) => {
     const category = cleanText(item.find('.category').first().text());
     let link = item.find('a[href]').first().attr('href');
     if (link) {
-      try { link = new URL(link, sourceUrl).href; } catch { link = undefined; }
+      try {
+        const parsedLink = new URL(link, sourceUrl);
+        link = ['http:', 'https:'].includes(parsedLink.protocol) && !parsedLink.username && !parsedLink.password ? parsedLink.href : undefined;
+      } catch { link = undefined; }
     }
     const opportunity = createOpportunity({ title, description, deadlineText: deadline, category, sourceUrl, link });
     if (opportunity) opportunities.push(opportunity);
@@ -74,9 +80,11 @@ const extractOpportunityElements = ($, sourceUrl) => {
 
 const crawlStatic = async (url) => {
   try {
-    const response = await axios.get(url, { timeout: 20000, maxContentLength: 5 * 1024 * 1024 });
+    const { response, finalUrl } = await fetchPublicPage(url, { timeout: 20000 });
     const $ = cheerio.load(response.data);
-    return { success: true, data: extractOpportunityElements($, url) };
+    const extracted = extractOpportunityElements($, finalUrl);
+    const pageOpportunity = extracted.length ? null : extractData(response.data, finalUrl);
+    return { success: true, data: extracted.length ? extracted : (pageOpportunity ? [pageOpportunity] : []) };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -100,7 +108,7 @@ const crawlJS = async (url) => {
 
 const crawlRSS = async (url) => {
   try {
-    const response = await axios.get(url, { timeout: 20000, maxContentLength: 5 * 1024 * 1024 });
+    const { response, finalUrl } = await fetchPublicPage(url, { timeout: 20000 });
     const $ = cheerio.load(response.data, { xmlMode: true });
     const opportunities = [];
     $('item, entry').each((_, element) => {
@@ -110,9 +118,12 @@ const crawlRSS = async (url) => {
       const deadline = cleanText(item.find('deadline, applicationDeadline').first().text());
       let link = item.find('link').first().attr('href') || item.find('link').first().text();
       if (link) {
-        try { link = new URL(link, url).href; } catch { link = undefined; }
+        try {
+          const parsedLink = new URL(link, finalUrl);
+          link = ['http:', 'https:'].includes(parsedLink.protocol) && !parsedLink.username && !parsedLink.password ? parsedLink.href : undefined;
+        } catch { link = undefined; }
       }
-      const opportunity = createOpportunity({ title, description, deadlineText: deadline, sourceUrl: url, link });
+      const opportunity = createOpportunity({ title, description, deadlineText: deadline, sourceUrl: finalUrl, link });
       if (opportunity) opportunities.push(opportunity);
     });
     return { success: true, data: opportunities };
@@ -128,9 +139,11 @@ const crawlPDF = async () => ({
 
 const extractData = (html, sourceUrl) => {
   const $ = cheerio.load(html);
-  const title = cleanText($('title').first().text() || $('h1').first().text());
-  const description = cleanText($('meta[name="description"]').attr('content') || $('p').first().text());
-  return createOpportunity({ title, description, sourceUrl });
+  const title = cleanText($('h1').first().text() || $('title').first().text());
+  const metaDescription = cleanText($('meta[name="description"]').attr('content') || $('meta[property="og:description"]').attr('content'));
+  const pageText = cleanText($('main, article').first().text()).slice(0, 1200);
+  const description = metaDescription || (pageText.length >= 80 ? pageText : '');
+  return createOpportunity({ title, description, sourceUrl, link: sourceUrl });
 };
 
 const generateQueries = (keywords, locations) => keywords.flatMap(keyword => locations.map(location => `${keyword} ${location} Nigeria`));
