@@ -2,13 +2,11 @@ import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import axios from 'axios';
-import * as cheerio from 'cheerio';
-import { chromium } from 'playwright';
-import { Opportunity, Source, ScrapeLog, UserProfile, RecurringSeries } from './models/index.js';
+import { Opportunity, Source, ScrapeLog } from './models/index.js';
 import * as discoveryEngine from './services/discovery/engine.js';
-import { searchWeb } from './services/discovery/searchProvider.js';
-import { generateSearchQueries, normalizeSearchUrl } from './services/discovery/queryGenerator.js';
+import { areTitlesDuplicate } from './services/discovery/engine.js';
+import { searchWeb, discoverFromPublicTechFeeds, getSearchStatus } from './services/discovery/searchProvider.js';
+import { generateSearchQueries, normalizeSearchUrl, PROFILE_PRESET_CONFIG } from './services/discovery/queryGenerator.js';
 
 dotenv.config();
 
@@ -18,7 +16,6 @@ const port = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json());
 
-// MongoDB Connection (graceful fallback for dev without DB)
 let dbConnected = false;
 mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 3000 })
   .then(() => { dbConnected = true; console.log('Connected to MongoDB'); })
@@ -26,13 +23,15 @@ mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 3000 })
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', dbConnected, dataMode: dbConnected ? 'database' : 'unavailable' }));
 
-// --- ROUTES ---\\
-
 // 1. Opportunities API
 app.get('/api/opportunities', async (req, res) => {
   if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; no opportunity records can be served.', dataMode: 'unavailable' });
   try {
-    const opportunities = await Opportunity.find().sort({ dateDiscovered: -1 });
+    const query = {};
+    if (req.query.status) query.status = req.query.status;
+    if (req.query.category) query.category = req.query.category;
+    if (req.query.excludeExpired === 'true') query.status = { $nin: ['Expired', 'Closed'] };
+    const opportunities = await Opportunity.find(query).sort({ dateDiscovered: -1 });
     res.json(opportunities);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -72,46 +71,11 @@ app.post('/api/sources', async (req, res) => {
   }
 });
 
-// 3. Discovery Engine API
-app.post('/api/discovery/run/:sourceId', async (req, res) => {
-  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; discovery was not run.', dataMode: 'unavailable' });
-  let source;
-  let log;
-  try {
-    source = await Source.findById(req.params.sourceId);
-    if (!source) return res.status(404).json({ error: 'Source not found' });
-    log = await ScrapeLog.create({ source: source._id, status: 'Started', message: `Discovery started for ${source.name}` });
-
-    const result = await discoveryEngine.runDiscovery(source);
-    if (!result.success) {
-      await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: result.error, timestamp: new Date() });
-      sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: result.error, timestamp: new Date() }]);
-      return res.status(502).json({ success: false, error: result.error, count: 0, opportunities: [] });
-    }
-
-    const savedOpps = [];
-    for (const extracted of result.data) {
-      // Persist only records containing source-linked extraction evidence.
-      if (!extracted.title || !extracted.description || !extracted.sourceUrl || !extracted.evidence?.title || !extracted.evidence?.description) continue;
-      const opportunity = new Opportunity({ ...extracted, source: source._id });
-      savedOpps.push(await opportunity.save());
-    }
-
-    const message = savedOpps.length
-      ? `Discovered and saved ${savedOpps.length} evidence-backed opportunities`
-      : 'Discovery completed; no opportunities with sufficient source evidence were found';
-    await ScrapeLog.updateOne({ _id: log._id }, { status: 'Success', message, timestamp: new Date() });
-    await Source.updateOne({ _id: source._id }, { lastScraped: new Date() });
-    sendSSEUpdate([{ ...log.toObject(), status: 'Success', message, timestamp: new Date() }]);
-    res.json({ success: true, count: savedOpps.length, message, opportunities: savedOpps });
-  } catch (err) {
-    if (log) await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
-    if (log) sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: err.message, timestamp: new Date() }]);
-    res.status(500).json({ success: false, error: err.message });
-  }
+// Provider health, usage & cache stats endpoint
+app.get('/api/discovery/providers', (req, res) => {
+  res.json(getSearchStatus());
 });
 
-// SSE Stream Helper
 let sseClients = [];
 const sendSSEUpdate = (logs) => {
   sseClients.forEach(client => {
@@ -132,13 +96,86 @@ const mapWithConcurrency = async (items, concurrency, mapper) => {
   return output;
 };
 
-// No-provider bulk crawl across the user's active, explicitly configured sources.
+async function loadExistingFingerprints() {
+  const existing = await Opportunity.find().select('title opportunityUrl sourceUrl').lean();
+  const urls = new Set();
+  const titles = [];
+  for (const item of existing) {
+    const u1 = normalizeSearchUrl(item.opportunityUrl);
+    const u2 = normalizeSearchUrl(item.sourceUrl);
+    if (u1) urls.add(u1);
+    if (u2) urls.add(u2);
+    if (item.title) titles.push(item.title);
+  }
+  return { urls, titles };
+}
+
+function isDuplicateOpportunity(candidate, existing) {
+  const u1 = normalizeSearchUrl(candidate.opportunityUrl);
+  const u2 = normalizeSearchUrl(candidate.sourceUrl);
+  if ((u1 && existing.urls.has(u1)) || (u2 && existing.urls.has(u2))) return true;
+  return existing.titles.some(prevTitle => areTitlesDuplicate(candidate.title, prevTitle));
+}
+
+function registerSavedOpportunity(candidate, existing) {
+  const u1 = normalizeSearchUrl(candidate.opportunityUrl);
+  const u2 = normalizeSearchUrl(candidate.sourceUrl);
+  if (u1) existing.urls.add(u1);
+  if (u2) existing.urls.add(u2);
+  if (candidate.title) existing.titles.push(candidate.title);
+}
+
+// 3. Discovery Engine API (Single Source)
+app.post('/api/discovery/run/:sourceId', async (req, res) => {
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; discovery was not run.', dataMode: 'unavailable' });
+  let source;
+  let log;
+  try {
+    source = await Source.findById(req.params.sourceId);
+    if (!source) return res.status(404).json({ error: 'Source not found' });
+    log = await ScrapeLog.create({ source: source._id, status: 'Started', message: `Discovery started for ${source.name}` });
+
+    const result = await discoveryEngine.runDiscovery(source);
+    if (!result.success) {
+      await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: result.error, timestamp: new Date() });
+      sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: result.error, timestamp: new Date() }]);
+      return res.status(502).json({ success: false, error: result.error, count: 0, opportunities: [] });
+    }
+
+    const existing = await loadExistingFingerprints();
+    const savedOpps = [];
+    for (const extracted of result.data) {
+      if (!extracted.title || !extracted.description || !extracted.sourceUrl || !extracted.evidence?.title || !extracted.evidence?.description) continue;
+      if (['Expired', 'Closed'].includes(extracted.status)) continue;
+      if (extracted.nigerianEligibility?.status === 'Ineligible') continue;
+      if (isDuplicateOpportunity(extracted, existing)) continue;
+      const opportunity = new Opportunity({ ...extracted, source: source._id });
+      savedOpps.push(await opportunity.save());
+      registerSavedOpportunity(extracted, existing);
+    }
+
+    const message = savedOpps.length
+      ? `Discovered and saved ${savedOpps.length} clean opportunities`
+      : 'Discovery completed; no new open opportunities were found';
+    await ScrapeLog.updateOne({ _id: log._id }, { status: 'Success', message, timestamp: new Date() });
+    await Source.updateOne({ _id: source._id }, { lastScraped: new Date() });
+    sendSSEUpdate([{ ...log.toObject(), status: 'Success', message, timestamp: new Date() }]);
+    res.json({ success: true, count: savedOpps.length, message, opportunities: savedOpps });
+  } catch (err) {
+    if (log) await ScrapeLog.updateOne({ _id: log._id }, { status: 'Failed', message: err.message, timestamp: new Date() }).catch(() => {});
+    if (log) sendSSEUpdate([{ ...log.toObject(), status: 'Failed', message: err.message, timestamp: new Date() }]);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Bulk crawl across configured sources
 app.post('/api/discovery/run-all', async (req, res) => {
   if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; bulk source scan cannot run.' });
   try {
     const sources = await Source.find({ isActive: true }).sort({ name: 1 }).limit(12);
     if (!sources.length) return res.status(400).json({ error: 'Add and activate at least one source before running a bulk source scan.' });
 
+    const existing = await loadExistingFingerprints();
     const totals = { sourcesScanned: 0, opportunitiesSaved: 0, duplicatesSkipped: 0, failedSources: 0 };
     const perSource = await mapWithConcurrency(sources, 3, async source => {
       totals.sourcesScanned += 1;
@@ -157,12 +194,13 @@ app.post('/api/discovery/run-all', async (req, res) => {
       let duplicates = 0;
       for (const extracted of result.data) {
         if (!extracted.title || !extracted.description || !extracted.sourceUrl || !extracted.evidence?.title || !extracted.evidence?.description) continue;
-        const duplicate = await Opportunity.exists({ title: extracted.title, sourceUrl: extracted.sourceUrl });
-        if (duplicate) {
+        if (['Expired', 'Closed'].includes(extracted.status) || extracted.nigerianEligibility?.status === 'Ineligible') continue;
+        if (isDuplicateOpportunity(extracted, existing)) {
           duplicates += 1;
           continue;
         }
         saved.push(await new Opportunity({ ...extracted, source: source._id }).save());
+        registerSavedOpportunity(extracted, existing);
       }
       totals.opportunitiesSaved += saved.length;
       totals.duplicatesSkipped += duplicates;
@@ -181,12 +219,13 @@ app.post('/api/discovery/run-all', async (req, res) => {
   }
 });
 
-// Bulk internet search: generate multiple provider queries, crawl the returned
-// public pages, and persist only records with extracted source evidence.
+// Bulk internet search + public tech feeds + relevance & freshness filtering
 app.post('/api/discovery/search', async (req, res) => {
   if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; bulk discovery cannot save results.' });
 
-  const config = req.body || {};
+  const incoming = req.body || {};
+  const config = incoming.useProfilePreset ? { ...PROFILE_PRESET_CONFIG, ...incoming } : incoming;
+
   let queries;
   try {
     queries = generateSearchQueries(config);
@@ -194,34 +233,52 @@ app.post('/api/discovery/search', async (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 
-  const resultsPerQuery = Math.max(1, Math.min(10, Number(config.resultsPerQuery) || 5));
-  const pageLimit = Math.max(1, Math.min(12, Number(config.maxPages) || 12));
-  const searchLog = await ScrapeLog.create({ status: 'Started', message: `Bulk discovery started (${queries.length} generated queries)` });
-  const stats = { queriesGenerated: queries.length, queriesExecuted: 0, searchResults: 0, pagesVisited: 0, opportunitiesSaved: 0, duplicatesSkipped: 0, pagesWithNoOpportunity: 0 };
+  const resultsPerQuery = Math.max(5, Math.min(20, Number(config.resultsPerQuery) || 12));
+  const pageLimit = Math.max(1, Math.min(45, Number(config.maxPages) || 30));
+  const minRelevance = Number.isFinite(Number(config.minRelevance)) ? Number(config.minRelevance) : 35;
+
+  const searchLog = await ScrapeLog.create({ status: 'Started', message: `Bulk discovery started (${queries.length} queries)` });
+  const stats = {
+    queriesGenerated: queries.length,
+    queriesExecuted: 0,
+    searchResults: 0,
+    pagesVisited: 0,
+    opportunitiesSaved: 0,
+    duplicatesSkipped: 0,
+    filteredExpired: 0,
+    filteredIneligible: 0,
+    filteredNoise: 0,
+    pagesWithNoOpportunity: 0
+  };
   const searchErrors = [];
 
   try {
-    sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Generated ${queries.length} search queries`, timestamp: new Date().toISOString() }]);
-    const discoveredResults = [];
+    sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Generated ${queries.length} targeted discovery queries`, timestamp: new Date().toISOString() }]);
 
-    const queryResponses = await mapWithConcurrency(queries, 2, async query => {
-      sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Searching the web for: ${query}`, timestamp: new Date().toISOString() }]);
-      stats.queriesExecuted += 1;
-      try {
-        const results = await searchWeb(query, resultsPerQuery);
-        stats.searchResults += results.length;
-        sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Search returned ${results.length} results`, timestamp: new Date().toISOString() }]);
-        return { query, results };
-      } catch (err) {
-        searchErrors.push({ query, message: err.response?.status ? `Tavily returned HTTP ${err.response.status}` : 'Tavily search request failed' });
-        sendSSEUpdate([{ status: 'Failed', activityType: 'search', message: `Search failed for query: ${query}`, timestamp: new Date().toISOString() }]);
-        return { query, results: [] };
-      }
-    });
-    queryResponses.forEach(({ query, results }) => discoveredResults.push(...results.map(result => ({ ...result, query }))));
+    const keywordList = Array.isArray(config.keywords) ? config.keywords : String(config.keywords || '').split(/[\n,]+/).filter(Boolean);
+    const [queryResponses, feedResults] = await Promise.all([
+      mapWithConcurrency(queries, 2, async query => {
+        sendSSEUpdate([{ status: 'Searching', activityType: 'search', message: `Searching: ${query}`, timestamp: new Date().toISOString() }]);
+        stats.queriesExecuted += 1;
+        try {
+          const results = await searchWeb(query, resultsPerQuery);
+          stats.searchResults += results.length;
+          return { query, results };
+        } catch (err) {
+          searchErrors.push({ query, message: err.message });
+          sendSSEUpdate([{ status: 'Failed', activityType: 'search', message: `Search warning for "${query}": ${err.message}`, timestamp: new Date().toISOString() }]);
+          return { query, results: [] };
+        }
+      }),
+      discoverFromPublicTechFeeds(keywordList)
+    ]);
 
-    if (stats.queriesExecuted > 0 && stats.queriesExecuted === searchErrors.length) {
-      const searchFailure = new Error('Every web search query failed. Tavily keyless access may be rate-limited; wait and try fewer queries.');
+    const discoveredResults = [...feedResults];
+    queryResponses.forEach(({ query, results }) => discoveredResults.push(...results.map(r => ({ ...r, query }))));
+    stats.searchResults += feedResults.length;
+
+    if (!discoveredResults.length && stats.queriesExecuted > 0 && stats.queriesExecuted === searchErrors.length) {
+      const searchFailure = new Error('Every search provider failed or returned no results. Check provider status at /api/discovery/providers.');
       searchFailure.statusCode = 502;
       throw searchFailure;
     }
@@ -234,45 +291,59 @@ app.post('/api/discovery/search', async (req, res) => {
       seenUrls.add(canonical);
       uniqueResults.push({ ...result, canonicalUrl: canonical });
     }
+
     const pagesToVisit = uniqueResults.slice(0, pageLimit);
-    const extractedBatches = await mapWithConcurrency(pagesToVisit, 3, async result => {
+    const extractedBatches = await mapWithConcurrency(pagesToVisit, 4, async result => {
       stats.pagesVisited += 1;
-      sendSSEUpdate([{ status: 'Crawling', activityType: 'crawl', message: `Inspecting search result: ${result.url}`, timestamp: new Date().toISOString() }]);
+      sendSSEUpdate([{ status: 'Crawling', activityType: 'crawl', message: `Inspecting: ${result.url}`, timestamp: new Date().toISOString() }]);
       const extraction = await discoveryEngine.crawlStatic(result.url);
       if (!extraction.success) {
         searchErrors.push({ url: result.url, message: extraction.error });
-        sendSSEUpdate([{ status: 'Failed', activityType: 'crawl', message: `Could not fetch ${result.url}: ${extraction.error}`, timestamp: new Date().toISOString() }]);
         return [];
       }
       if (!extraction.data.length) {
         stats.pagesWithNoOpportunity += 1;
-        sendSSEUpdate([{ status: 'Extracting', activityType: 'extract', message: `No evidence-backed opportunity found at ${result.url}`, timestamp: new Date().toISOString() }]);
         return [];
       }
-      sendSSEUpdate([{ status: 'Extracting', activityType: 'extract', message: `Extracted ${extraction.data.length} evidence-backed candidate(s) from ${result.url}`, timestamp: new Date().toISOString() }]);
-      return extraction.data.map(item => ({ ...item, opportunityUrl: item.opportunityUrl || result.url, discoveryQuery: result.query }));
+      return extraction.data.map(item => ({
+        ...item,
+        opportunityUrl: item.opportunityUrl || result.url,
+        discoveryQuery: result.query
+      }));
     });
 
+    const existing = await loadExistingFingerprints();
+    const candidates = extractedBatches
+      .flat()
+      .sort((a, b) => (b.evidence?.relevanceScore || 0) - (a.evidence?.relevanceScore || 0));
+
     const saved = [];
-    for (const opportunityData of extractedBatches.flat()) {
-      const canonicalOpportunityUrl = normalizeSearchUrl(opportunityData.opportunityUrl || opportunityData.sourceUrl);
-      const duplicate = await Opportunity.exists({
-        $or: [
-          ...(canonicalOpportunityUrl ? [{ opportunityUrl: canonicalOpportunityUrl }, { sourceUrl: canonicalOpportunityUrl }] : []),
-          { title: opportunityData.title, sourceUrl: opportunityData.sourceUrl }
-        ]
-      });
-      if (duplicate) {
+    for (const opportunityData of candidates) {
+      if (['Expired', 'Closed'].includes(opportunityData.status)) {
+        stats.filteredExpired += 1;
+        continue;
+      }
+      if (opportunityData.nigerianEligibility?.status === 'Ineligible') {
+        stats.filteredIneligible += 1;
+        continue;
+      }
+      if ((opportunityData.evidence?.relevanceScore ?? 50) < minRelevance) {
+        stats.filteredNoise += 1;
+        continue;
+      }
+      if (isDuplicateOpportunity(opportunityData, existing)) {
         stats.duplicatesSkipped += 1;
         continue;
       }
+
       const opportunity = await new Opportunity(opportunityData).save();
+      registerSavedOpportunity(opportunityData, existing);
       saved.push(opportunity);
       stats.opportunitiesSaved += 1;
-      sendSSEUpdate([{ status: 'Saving', activityType: 'save', message: `Saved evidence-backed opportunity: ${opportunity.title}`, timestamp: new Date().toISOString() }]);
+      sendSSEUpdate([{ status: 'Saving', activityType: 'save', message: `Saved (${opportunity.category}): ${opportunity.title}`, timestamp: new Date().toISOString() }]);
     }
 
-    const message = `Bulk discovery finished: searched ${stats.queriesExecuted} queries, inspected ${stats.pagesVisited} pages, saved ${stats.opportunitiesSaved} opportunities`;
+    const message = `Discovery finished: ${stats.opportunitiesSaved} clean opportunities saved (skipped ${stats.duplicatesSkipped} duplicates, ${stats.filteredExpired} expired, ${stats.filteredIneligible} ineligible, ${stats.filteredNoise} low-relevance).`;
     await ScrapeLog.updateOne({ _id: searchLog._id }, { status: 'Success', message, timestamp: new Date() });
     sendSSEUpdate([{ status: 'Success', activityType: 'complete', message, timestamp: new Date().toISOString() }]);
     res.json({ success: true, message, stats, opportunities: saved, errors: searchErrors.slice(0, 20) });
@@ -294,10 +365,9 @@ app.get('/api/sse/activity', (req, res) => {
   const client = { req, res };
   sseClients.push(client);
 
-  // Initial data
   const fetchInitial = async () => {
     if (!dbConnected) {
-      res.write(`data: ${JSON.stringify([{ status: 'Idle', message: 'Scraper idle — DB not connected, running in fallback mode', timestamp: new Date().toISOString() }])}\n\n`);
+      res.write(`data: ${JSON.stringify([{ status: 'Idle', message: 'Scraper idle - DB not connected', timestamp: new Date().toISOString() }])}\n\n`);
       return;
     }
     try {
@@ -314,11 +384,9 @@ app.get('/api/sse/activity', (req, res) => {
   });
 });
 
-// 5. Analytics API (Dashboard Stats)
+// 5. Analytics API
 app.get('/api/analytics/summary', async (req, res) => {
-  if (!dbConnected) {
-    return res.status(503).json({ error: 'Database unavailable; analytics cannot be calculated.', dataMode: 'unavailable' });
-  }
+  if (!dbConnected) return res.status(503).json({ error: 'Database unavailable; analytics cannot be calculated.', dataMode: 'unavailable' });
   try {
     const total = await Opportunity.countDocuments();
     const open = await Opportunity.countDocuments({ status: 'Open' });
@@ -334,8 +402,6 @@ app.get('/api/analytics/summary', async (req, res) => {
   }
 });
 
-// Historical discovery counts based on persisted opportunity discovery timestamps.
-// Fallback/sample records are not presented as historical analytics.
 app.get('/api/analytics/trends', async (req, res) => {
   const allowedRanges = { '7d': 7, '30d': 30, '90d': 90 };
   const range = req.query.range || '7d';
@@ -350,10 +416,7 @@ app.get('/api/analytics/trends', async (req, res) => {
     const match = days ? { dateDiscovered: { $gte: start, $lte: new Date() } } : { dateDiscovered: { $lte: new Date() } };
     const grouped = await Opportunity.aggregate([
       { $match: match },
-      { $group: {
-        _id: { $dateToString: { format: '%Y-%m-%d', date: '$dateDiscovered', timezone: 'UTC' } },
-        count: { $sum: 1 }
-      } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$dateDiscovered', timezone: 'UTC' } }, count: { $sum: 1 } } },
       { $sort: { _id: 1 } }
     ]);
     let points;
@@ -374,10 +437,8 @@ app.get('/api/analytics/trends', async (req, res) => {
   }
 });
 
-// Per-source opportunity totals derived from persisted source references.
 app.get('/api/analytics/source-performance', async (req, res) => {
   if (!dbConnected) return res.json({ available: false, sources: [] });
-
   try {
     const sources = await Source.find().select('name type isActive lastScraped').lean();
     const counts = await Opportunity.aggregate([
@@ -401,7 +462,6 @@ app.get('/api/analytics/source-performance', async (req, res) => {
   }
 });
 
-// Start Server
 app.listen(port, () => {
   console.log(`Opportunity Radar Server running on http://0.0.0.0:${port}`);
 });
